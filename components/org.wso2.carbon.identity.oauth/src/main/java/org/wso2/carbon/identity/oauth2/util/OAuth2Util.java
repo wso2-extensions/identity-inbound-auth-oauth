@@ -177,6 +177,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -340,6 +341,7 @@ public class OAuth2Util {
     private static Pattern pkceCodeVerifierPattern = Pattern.compile("[\\w\\-\\._~]+");
     // System flag to allow the weak keys (key length less than 2048) to be used for the signing.
     private static final String ALLOW_WEAK_RSA_SIGNER_KEY = "allow_weak_rsa_signer_key";
+    public static final String RESOLVE_SIGNING_KEY_BY_KID = "OAuth.ResolveSigningKeyByKID";
 
     private static Map<Integer, Certificate> publicCerts = new ConcurrentHashMap<Integer, Certificate>();
     private static Map<Integer, Key> privateKeys = new ConcurrentHashMap<Integer, Key>();
@@ -3333,6 +3335,114 @@ public class OAuth2Util {
             publicCert = publicCerts.get(tenantId);
         }
         return publicCert;
+    }
+
+    /**
+     * Resolve the certificate to verify a JWT signed by this server, using the 'kid' in the JWT header, so that JWTs
+     * signed with a previous key of the tenant keystore stay valid after a key rotation. Callers should use this only
+     * when {@link #isResolveSigningKeyByKIDEnabled()} is true.
+     *
+     * @param header             JWT header.
+     * @param tenantDomain       Signing tenant domain.
+     * @param defaultCertificate Certificate to return when no key entry matches the 'kid'. Can be null.
+     * @return Certificate of the key entry matching the 'kid', or the default certificate otherwise.
+     */
+    public static Certificate resolveSigningCertificateByKID(JWSHeader header, String tenantDomain,
+                                                             Certificate defaultCertificate) {
+
+        String kid = header.getKeyID();
+        if (StringUtils.isEmpty(kid) || StringUtils.isEmpty(tenantDomain)) {
+            return defaultCertificate;
+        }
+        try {
+            Certificate certificate = getKeyEntryCertificateByKID(tenantDomain, kid, header.getAlgorithm());
+            if (certificate != null) {
+                return certificate;
+            }
+            if (log.isDebugEnabled()) {
+                log.debug("No key entry matches the kid of the JWT in the keystore of tenant: " + tenantDomain +
+                        ". Using the default certificate resolution.");
+            }
+        } catch (IdentityOAuth2Exception e) {
+            log.warn("Error while resolving the signing certificate by kid for tenant: " + tenantDomain +
+                    ". Using the default certificate resolution.", e);
+        }
+        return defaultCertificate;
+    }
+
+    /**
+     * Check whether the key to verify a JWT signature should be selected using the 'kid' in the JWT header.
+     *
+     * @return True if the 'OAuth.ResolveSigningKeyByKID' configuration is enabled. False by default.
+     */
+    public static boolean isResolveSigningKeyByKIDEnabled() {
+
+        return Boolean.parseBoolean(IdentityUtil.getProperty(RESOLVE_SIGNING_KEY_BY_KID));
+    }
+
+    /**
+     * Get the RSA key entry certificate of the tenant keystore (primary keystore for the super tenant) whose 'kid'
+     * for the given algorithm matches the given 'kid'. Trusted certificate entries are not considered.
+     *
+     * @param tenantDomain Signing tenant domain.
+     * @param kid          'kid' in the JWT header.
+     * @param algorithm    Signature algorithm of the JWT.
+     * @return Certificate of the matching key entry, or null if no key entry matches.
+     * @throws IdentityOAuth2Exception If the keystore cannot be loaded or read.
+     */
+    private static Certificate getKeyEntryCertificateByKID(String tenantDomain, String kid, JWSAlgorithm algorithm)
+            throws IdentityOAuth2Exception {
+
+        int tenantId = IdentityTenantUtil.getTenantId(tenantDomain);
+        try {
+            IdentityTenantUtil.initializeRegistry(tenantId, tenantDomain);
+        } catch (IdentityException e) {
+            throw new IdentityOAuth2Exception("Error occurred while loading registry for tenant " + tenantDomain, e);
+        }
+        KeyStoreManager keyStoreManager = KeyStoreManager.getInstance(tenantId);
+        KeyStore keyStore;
+        try {
+            if (MultitenantConstants.SUPER_TENANT_DOMAIN_NAME.equals(tenantDomain)) {
+                keyStore = keyStoreManager.getPrimaryKeyStore();
+            } else {
+                keyStore = keyStoreManager.getKeyStore(tenantDomain.trim().replace(".", "-") + ".jks");
+            }
+        } catch (Exception e) {
+            throw new IdentityOAuth2Exception("Error occurred while loading the keystore of tenant: " + tenantDomain,
+                    e);
+        }
+        if (keyStore == null) {
+            return null;
+        }
+        try {
+            Enumeration<String> aliases = keyStore.aliases();
+            while (aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (!keyStore.isKeyEntry(alias)) {
+                    continue;
+                }
+                Certificate certificate = keyStore.getCertificate(alias);
+                // Only RSA keys can verify the signature of a JWT signed with an RSA algorithm.
+                if (certificate == null || !(certificate.getPublicKey() instanceof RSAPublicKey)) {
+                    continue;
+                }
+                try {
+                    if (kid.equals(getKID(certificate, algorithm, tenantDomain))) {
+                        return certificate;
+                    }
+                } catch (IdentityOAuth2Exception e) {
+                    // Skip the entry so that the other key entries can still be resolved.
+                    if (log.isDebugEnabled()) {
+                        log.debug("Skipping a key entry of the keystore of tenant: " + tenantDomain +
+                                " while resolving the signing certificate by kid.", e);
+                    }
+                }
+            }
+        } catch (KeyStoreException e) {
+            throw new IdentityOAuth2Exception("Error occurred while reading the key entries of the keystore of " +
+                    "tenant: " + tenantDomain, e);
+        }
+        return null;
     }
 
     /**

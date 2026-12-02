@@ -19,6 +19,7 @@
 package org.wso2.carbon.identity.oauth2.util;
 
 import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.util.Base64URL;
 import org.apache.axiom.om.OMElement;
 import org.apache.axis2.context.ConfigurationContext;
@@ -38,6 +39,7 @@ import org.wso2.carbon.CarbonConstants;
 import org.wso2.carbon.base.CarbonBaseConstants;
 import org.wso2.carbon.base.MultitenantConstants;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
+import org.wso2.carbon.core.util.KeyStoreManager;
 import org.wso2.carbon.identity.application.authentication.framework.model.AuthenticatedUser;
 import org.wso2.carbon.identity.application.authentication.framework.util.FrameworkUtils;
 import org.wso2.carbon.identity.application.common.IdentityApplicationManagementException;
@@ -74,6 +76,8 @@ import org.wso2.carbon.identity.oauth2.authz.OAuthAuthzReqMessageContext;
 import org.wso2.carbon.identity.oauth2.dao.AccessTokenDAO;
 import org.wso2.carbon.identity.oauth2.dao.OAuthTokenPersistenceFactory;
 import org.wso2.carbon.identity.oauth2.internal.OAuth2ServiceComponentHolder;
+import org.wso2.carbon.identity.oauth2.keyidprovider.DefaultKeyIDProviderImpl;
+import org.wso2.carbon.identity.oauth2.keyidprovider.KeyIDProvider;
 import org.wso2.carbon.identity.oauth2.model.AccessTokenDO;
 import org.wso2.carbon.identity.oauth2.model.ClientCredentialDO;
 import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
@@ -91,6 +95,8 @@ import org.wso2.carbon.utils.CarbonUtils;
 import org.wso2.carbon.utils.ConfigurationContextService;
 import org.wso2.carbon.utils.NetworkUtils;
 
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.net.SocketException;
 import java.nio.file.Paths;
 import java.security.KeyStore;
@@ -104,12 +110,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import static org.mockito.Matchers.any;
 import static org.mockito.Matchers.anyBoolean;
 import static org.mockito.Matchers.anyInt;
 import static org.mockito.Matchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.powermock.api.mockito.PowerMockito.mock;
 import static org.powermock.api.mockito.PowerMockito.mockStatic;
 import static org.powermock.api.mockito.PowerMockito.when;
@@ -131,6 +140,13 @@ import static org.wso2.carbon.identity.openidconnect.util.TestUtils.getKeyStoreF
         IdentityProviderManager.class, FederatedAuthenticatorConfig.class, FrameworkUtils.class, LoggerUtils.class,
         OAuth2ServiceComponentHolder.class, OAuthAdminServiceImpl.class})
 public class OAuth2UtilTest extends PowerMockIdentityBaseTest {
+
+    private static final String KID_TEST_TENANT_DOMAIN = "foo.com";
+    private static final int KID_TEST_TENANT_ID = 1;
+    private static final String KID_TEST_CURRENT_ALIAS = "current";
+    private static final String KID_TEST_PREVIOUS_ALIAS = "previous";
+    private static final String KID_TEST_TRUSTED_ALIAS = "trusted";
+    private static final String KID_TEST_PASSWORD = "wso2carbon";
 
     private String[] scopeArraySorted = new String[]{"scope1", "scope2", "scope3"};
     private String[] scopeArrayUnSorted = new String[]{"scope2", "scope3", "scope1"};
@@ -2304,5 +2320,190 @@ public class OAuth2UtilTest extends PowerMockIdentityBaseTest {
         String rsa256Thumbprint = "50:f0:ed:a5:89:8a:f3:a1:15:c2:c5:08:19:49:56:e7:e1:14:fe:23:47:43:e9:d2:2f:70:9a:" +
                 "e7:cb:80:1b:bd";
         assertEquals(thumbPrint, Base64URL.encode(rsa256Thumbprint.replaceAll(":", "")).toString());
+    }
+
+    @DataProvider(name = "resolveSigningKeyByKIDConfigProvider")
+    public Object[][] resolveSigningKeyByKIDConfigProvider() {
+
+        return new Object[][]{
+                {"true", true},
+                {"TRUE", true},
+                {"false", false},
+                {"", false},
+                {null, false}
+        };
+    }
+
+    @Test(dataProvider = "resolveSigningKeyByKIDConfigProvider")
+    public void testIsResolveSigningKeyByKIDEnabled(String configValue, boolean expected) {
+
+        mockStatic(IdentityUtil.class);
+        when(IdentityUtil.getProperty(OAuth2Util.RESOLVE_SIGNING_KEY_BY_KID)).thenReturn(configValue);
+        assertEquals(OAuth2Util.isResolveSigningKeyByKIDEnabled(), expected);
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDForPreviousKey() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Certificate previousCert = keyStore.getCertificate(KID_TEST_PREVIOUS_ALIAS);
+            Certificate currentCert = keyStore.getCertificate(KID_TEST_CURRENT_ALIAS);
+            JWSHeader header = buildHeaderWithKID(previousCert, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+
+            Certificate resolved = OAuth2Util.resolveSigningCertificateByKID(header,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, currentCert);
+            assertEquals(resolved, previousCert, "Certificate of the previous key entry should be resolved by kid.");
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDForCurrentKey() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Certificate currentCert = keyStore.getCertificate(KID_TEST_CURRENT_ALIAS);
+            JWSHeader header = buildHeaderWithKID(currentCert, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+
+            Certificate resolved = OAuth2Util.resolveSigningCertificateByKID(header,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, null);
+            assertEquals(resolved, currentCert, "Certificate of the current key entry should be resolved by kid.");
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDForUnknownKID() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Certificate currentCert = keyStore.getCertificate(KID_TEST_CURRENT_ALIAS);
+            JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("unknown-kid_RS256").build();
+
+            assertNull(OAuth2Util.resolveSigningCertificateByKID(header,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, null));
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(header,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, currentCert), currentCert,
+                    "The default certificate should be returned when no key entry matches the kid.");
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDWithoutKIDOrTenant() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Certificate currentCert = keyStore.getCertificate(KID_TEST_CURRENT_ALIAS);
+            Certificate previousCert = keyStore.getCertificate(KID_TEST_PREVIOUS_ALIAS);
+            JWSHeader headerWithoutKID = new JWSHeader.Builder(JWSAlgorithm.RS256).build();
+            JWSHeader headerWithKID = buildHeaderWithKID(previousCert,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(headerWithoutKID,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, currentCert), currentCert);
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(headerWithKID, "", currentCert), currentCert);
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(headerWithKID, null, currentCert), currentCert);
+            verify(keyStoreManager, never()).getPrimaryKeyStore();
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDIgnoresTrustedCertificateEntries() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Certificate trustedCert = keyStore.getCertificate(KID_TEST_TRUSTED_ALIAS);
+            JWSHeader header = buildHeaderWithKID(trustedCert, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+
+            assertNull(OAuth2Util.resolveSigningCertificateByKID(header,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, null),
+                    "A trusted certificate entry without a private key should not be resolved as a signing key.");
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDForTenant() throws Exception {
+
+        runWithRotatedKeyStore(KID_TEST_TENANT_DOMAIN, (keyStoreManager, keyStore) -> {
+            Certificate previousCert = keyStore.getCertificate(KID_TEST_PREVIOUS_ALIAS);
+            JWSHeader header = buildHeaderWithKID(previousCert, KID_TEST_TENANT_DOMAIN);
+
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(header, KID_TEST_TENANT_DOMAIN, null),
+                    previousCert, "Certificate should be resolved from the tenant keystore.");
+            verify(keyStoreManager).getKeyStore("foo-com.jks");
+            verify(keyStoreManager, never()).getPrimaryKeyStore();
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDWhenKeyStoreLoadingFails() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Certificate currentCert = keyStore.getCertificate(KID_TEST_CURRENT_ALIAS);
+            Certificate previousCert = keyStore.getCertificate(KID_TEST_PREVIOUS_ALIAS);
+            JWSHeader header = buildHeaderWithKID(previousCert, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+            Mockito.when(keyStoreManager.getPrimaryKeyStore()).thenThrow(new RuntimeException("Keystore error"));
+
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(header,
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, currentCert), currentCert,
+                    "The default certificate should be returned when the keystore cannot be loaded.");
+        });
+    }
+
+    @FunctionalInterface
+    private interface RotatedKeyStoreTest {
+
+        void run(KeyStoreManager keyStoreManager, KeyStore keyStore) throws Exception;
+    }
+
+    /**
+     * Run a test with a keystore holding the current and a previous private key entry and a trusted certificate
+     * entry, served by a mocked KeyStoreManager of the given tenant, and with the default kid provider.
+     */
+    private void runWithRotatedKeyStore(String tenantDomain, RotatedKeyStoreTest test) throws Exception {
+
+        KeyStore keyStore = buildRotatedKeyStore();
+        int tenantId = MultitenantConstants.SUPER_TENANT_DOMAIN_NAME.equals(tenantDomain) ?
+                MultitenantConstants.SUPER_TENANT_ID : KID_TEST_TENANT_ID;
+        when(IdentityTenantUtil.getTenantId(tenantDomain)).thenReturn(tenantId);
+
+        KeyStoreManager keyStoreManager = mock(KeyStoreManager.class);
+        Mockito.when(keyStoreManager.getPrimaryKeyStore()).thenReturn(keyStore);
+        Mockito.when(keyStoreManager.getKeyStore("foo-com.jks")).thenReturn(keyStore);
+        Map<String, KeyStoreManager> keyStoreManagers = new ConcurrentHashMap<>();
+        keyStoreManagers.put(String.valueOf(tenantId), keyStoreManager);
+
+        Object originalKeyStoreManagers = WhiteboxImpl.getInternalState(KeyStoreManager.class, "mtKeyStoreManagers");
+        KeyIDProvider originalKeyIDProvider = OAuth2ServiceComponentHolder.getKeyIDProvider();
+        WhiteboxImpl.setInternalState(KeyStoreManager.class, "mtKeyStoreManagers", keyStoreManagers);
+        OAuth2ServiceComponentHolder.setKeyIDProvider(new DefaultKeyIDProviderImpl());
+        try {
+            test.run(keyStoreManager, keyStore);
+        } finally {
+            WhiteboxImpl.setInternalState(KeyStoreManager.class, "mtKeyStoreManagers", originalKeyStoreManagers);
+            OAuth2ServiceComponentHolder.setKeyIDProvider(originalKeyIDProvider);
+        }
+    }
+
+    private KeyStore buildRotatedKeyStore() throws Exception {
+
+        String carbonHome = System.getProperty(CarbonBaseConstants.CARBON_HOME);
+        char[] password = KID_TEST_PASSWORD.toCharArray();
+        KeyStore currentKeyStore = getKeyStoreFromFile("wso2carbon.jks", KID_TEST_PASSWORD, carbonHome);
+        KeyStore previousKeyStore = getKeyStoreFromFile("testkeystore.jks", KID_TEST_PASSWORD, carbonHome);
+        KeyStore trustedKeyStore = KeyStore.getInstance("JKS");
+        try (InputStream inputStream = new FileInputStream(
+                Paths.get(carbonHome, "keyStore", "encryption", "appKeystore.jks").toString())) {
+            trustedKeyStore.load(inputStream, password);
+        }
+
+        KeyStore keyStore = KeyStore.getInstance("JKS");
+        keyStore.load(null, password);
+        keyStore.setKeyEntry(KID_TEST_CURRENT_ALIAS, currentKeyStore.getKey("wso2carbon", password), password,
+                currentKeyStore.getCertificateChain("wso2carbon"));
+        keyStore.setKeyEntry(KID_TEST_PREVIOUS_ALIAS, previousKeyStore.getKey("wso2carbon", password), password,
+                previousKeyStore.getCertificateChain("wso2carbon"));
+        keyStore.setCertificateEntry(KID_TEST_TRUSTED_ALIAS, trustedKeyStore.getCertificate("wso2carbon"));
+        return keyStore;
+    }
+
+    private JWSHeader buildHeaderWithKID(Certificate certificate, String tenantDomain) throws Exception {
+
+        return new JWSHeader.Builder(JWSAlgorithm.RS256)
+                .keyID(OAuth2Util.getKID(certificate, JWSAlgorithm.RS256, tenantDomain)).build();
     }
 }
