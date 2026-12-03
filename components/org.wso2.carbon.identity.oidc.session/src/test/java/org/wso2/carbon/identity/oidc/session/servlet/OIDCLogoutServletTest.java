@@ -17,6 +17,11 @@
  */
 package org.wso2.carbon.identity.oidc.session.servlet;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -54,12 +59,17 @@ import org.wso2.carbon.identity.oidc.session.internal.OIDCSessionManagementCompo
 import org.wso2.carbon.identity.oidc.session.util.OIDCSessionManagementUtil;
 
 import java.lang.reflect.Method;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.cert.Certificate;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -72,9 +82,12 @@ import javax.servlet.http.HttpSession;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -591,6 +604,60 @@ public class OIDCLogoutServletTest extends TestOIDCSessionBase {
         }
     }
 
+    @DataProvider(name = "provideDataForTestValidateIdTokenAfterKeyRotation")
+    public Object[][] provideDataForTestValidateIdTokenAfterKeyRotation() {
+
+        return new Object[][]{
+                // Signed with the previous key, ResolveSigningKeyByKID, kid matches the previous key, expected.
+                {false, false, false, true},
+                {false, true, false, true},
+                {true, false, false, false},
+                {true, true, true, true},
+                {true, true, false, false}
+        };
+    }
+
+    @Test(dataProvider = "provideDataForTestValidateIdTokenAfterKeyRotation")
+    public void testValidateIdTokenAfterKeyRotation(boolean signedWithPreviousKey, boolean resolveByKID,
+                                                    boolean kidMatchesPreviousKey, boolean expected)
+            throws Exception {
+
+        KeyStore keyStore = TestUtil.loadKeyStoreFromFileSystem(TestUtil.getFilePath("wso2carbon.jks"),
+                "wso2carbon", "JKS");
+        PrivateKey currentPrivateKey = (PrivateKey) keyStore.getKey("wso2carbon", "wso2carbon".toCharArray());
+        KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
+        keyPairGenerator.initialize(2048);
+        KeyPair previousKeyPair = keyPairGenerator.generateKeyPair();
+        Certificate previousCertificate = mock(Certificate.class);
+        when(previousCertificate.getPublicKey()).thenReturn(previousKeyPair.getPublic());
+        String idToken = buildIdToken(signedWithPreviousKey ? previousKeyPair.getPrivate() : currentPrivateKey);
+
+        try (MockedStatic<OAuthServerConfiguration> oAuthServerConfigurationStatic =
+                     mockStatic(OAuthServerConfiguration.class);
+             MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class);
+             MockedStatic<KeyStoreManager> keyStoreManagerStatic = mockStatic(KeyStoreManager.class);
+             MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuthServerConfigurationStatic.when(OAuthServerConfiguration::getInstance)
+                    .thenReturn(oAuthServerConfiguration);
+            when(oAuthServerConfiguration.isJWTSignedWithSPKey()).thenReturn(false);
+            identityTenantUtil.when(() -> IdentityTenantUtil.getTenantId(SUPER_TENANT_DOMAIN_NAME))
+                    .thenReturn(TENANT_ID);
+            keyStoreManagerStatic.when(() -> KeyStoreManager.getInstance(TENANT_ID)).thenReturn(keyStoreManager);
+            when(keyStoreManager.getDefaultPublicKey()).thenReturn(TestUtil.getPublicKey(keyStore, "wso2carbon"));
+            oAuth2Util.when(OAuth2Util::isResolveSigningKeyByKIDEnabled).thenReturn(resolveByKID);
+            oAuth2Util.when(() -> OAuth2Util.resolveSigningCertificateByKID(any(JWSHeader.class),
+                    eq(SUPER_TENANT_DOMAIN_NAME), isNull()))
+                    .thenReturn(kidMatchesPreviousKey ? previousCertificate : null);
+
+            Method validateIdToken = OIDCLogoutServlet.class.getDeclaredMethod("validateIdToken", String.class);
+            validateIdToken.setAccessible(true);
+            assertEquals(validateIdToken.invoke(logoutServlet, idToken), expected);
+            if (!resolveByKID) {
+                oAuth2Util.verify(() -> OAuth2Util.resolveSigningCertificateByKID(any(), any(), any()), never());
+            }
+        }
+    }
+
     @DataProvider(name = "provideDataForStateParamTest")
     public Object[][] provideDataForStateParamTest() {
 
@@ -635,6 +702,20 @@ public class OIDCLogoutServletTest extends TestOIDCSessionBase {
         ServiceURL serviceURL = mock(ServiceURL.class);
         when(serviceURL.getRelativeInternalURL()).thenReturn(context);
         when(serviceURLBuilder.build()).thenReturn(serviceURL);
+    }
+
+    private String buildIdToken(PrivateKey signingKey) throws Exception {
+
+        JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
+                .subject("admin")
+                .audience(CLIENT_ID_VALUE)
+                .issuer("https://localhost:9443/oauth2/token")
+                .expirationTime(new Date(System.currentTimeMillis() + 3600 * 1000))
+                .build();
+        SignedJWT signedJWT = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("kid").build(),
+                claimsSet);
+        signedJWT.sign(new RSASSASigner(signingKey));
+        return signedJWT.serialize();
     }
 
     private void cleanUpExistingApps() throws Exception {

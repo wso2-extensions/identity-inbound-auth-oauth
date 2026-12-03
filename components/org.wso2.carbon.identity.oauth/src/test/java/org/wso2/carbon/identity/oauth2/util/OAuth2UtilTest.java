@@ -20,7 +20,10 @@ package org.wso2.carbon.identity.oauth2.util;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.util.Base64URL;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.apache.axiom.om.OMElement;
 import org.apache.axis2.context.ConfigurationContext;
 import org.apache.axis2.engine.AxisConfiguration;
@@ -100,10 +103,12 @@ import java.io.InputStream;
 import java.net.SocketException;
 import java.nio.file.Paths;
 import java.security.KeyStore;
+import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -2444,6 +2449,50 @@ public class OAuth2UtilTest extends PowerMockIdentityBaseTest {
         });
     }
 
+    @DataProvider(name = "validateIdTokenAfterKeyRotationProvider")
+    public Object[][] validateIdTokenAfterKeyRotationProvider() {
+
+        return new Object[][]{
+                // Signing key alias, ResolveSigningKeyByKID config, expected signature validity.
+                {KID_TEST_CURRENT_ALIAS, "false", true},
+                {KID_TEST_CURRENT_ALIAS, "true", true},
+                {KID_TEST_PREVIOUS_ALIAS, "false", false},
+                {KID_TEST_PREVIOUS_ALIAS, "true", true}
+        };
+    }
+
+    @Test(dataProvider = "validateIdTokenAfterKeyRotationProvider")
+    public void testValidateIdTokenAfterKeyRotation(String signingKeyAlias, String resolveByKID,
+                                                    boolean expectedValidity) throws Exception {
+
+        mockStatic(IdentityUtil.class);
+        when(IdentityUtil.getProperty(OAuth2Util.RESOLVE_SIGNING_KEY_BY_KID)).thenReturn(resolveByKID);
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Mockito.when(keyStoreManager.getDefaultPublicKey())
+                    .thenReturn(keyStore.getCertificate(KID_TEST_CURRENT_ALIAS).getPublicKey());
+            String idToken = buildIdToken(keyStore, signingKeyAlias, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+
+            assertEquals(OAuth2Util.validateIdToken(idToken), expectedValidity);
+        });
+    }
+
+    @Test
+    public void testValidateIdTokenWithUnknownKIDFallsBackToCurrentKey() throws Exception {
+
+        mockStatic(IdentityUtil.class);
+        when(IdentityUtil.getProperty(OAuth2Util.RESOLVE_SIGNING_KEY_BY_KID)).thenReturn("true");
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            Mockito.when(keyStoreManager.getDefaultPublicKey())
+                    .thenReturn(keyStore.getCertificate(KID_TEST_CURRENT_ALIAS).getPublicKey());
+            JWSHeader unknownKIDHeader = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("unknown-kid_RS256").build();
+
+            assertTrue(OAuth2Util.validateIdToken(signIdToken(keyStore, KID_TEST_CURRENT_ALIAS, unknownKIDHeader)),
+                    "An ID token signed with the current key should be valid when no key entry matches the kid.");
+            assertFalse(OAuth2Util.validateIdToken(signIdToken(keyStore, KID_TEST_PREVIOUS_ALIAS, unknownKIDHeader)),
+                    "An ID token signed with a previous key should be invalid when no key entry matches the kid.");
+        });
+    }
+
     @FunctionalInterface
     private interface RotatedKeyStoreTest {
 
@@ -2499,6 +2548,26 @@ public class OAuth2UtilTest extends PowerMockIdentityBaseTest {
                 previousKeyStore.getCertificateChain("wso2carbon"));
         keyStore.setCertificateEntry(KID_TEST_TRUSTED_ALIAS, trustedKeyStore.getCertificate("wso2carbon"));
         return keyStore;
+    }
+
+    private String buildIdToken(KeyStore keyStore, String signingKeyAlias, String tenantDomain) throws Exception {
+
+        return signIdToken(keyStore, signingKeyAlias,
+                buildHeaderWithKID(keyStore.getCertificate(signingKeyAlias), tenantDomain));
+    }
+
+    private String signIdToken(KeyStore keyStore, String signingKeyAlias, JWSHeader header) throws Exception {
+
+        JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
+                .subject("admin")
+                .audience("clientId")
+                .issuer("https://localhost:9443/oauth2/token")
+                .expirationTime(new Date(System.currentTimeMillis() + 3600 * 1000))
+                .build();
+        SignedJWT signedJWT = new SignedJWT(header, claimsSet);
+        signedJWT.sign(new RSASSASigner(
+                (PrivateKey) keyStore.getKey(signingKeyAlias, KID_TEST_PASSWORD.toCharArray())));
+        return signedJWT.serialize();
     }
 
     private JWSHeader buildHeaderWithKID(Certificate certificate, String tenantDomain) throws Exception {
