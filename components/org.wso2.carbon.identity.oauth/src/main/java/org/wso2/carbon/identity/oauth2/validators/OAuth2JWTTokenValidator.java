@@ -80,7 +80,7 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
 
             IdentityProvider identityProvider = JWTUtils.getResidentIDPForIssuer(claimsSet.get(), tenantDomain);
 
-            if (!validateSignature(signedJWT, identityProvider)) {
+            if (!validateSignature(signedJWT, identityProvider, tenantDomain)) {
                 LoggerUtils.triggerDiagnosticLogEvent(OAuthConstants.LogConstants.OAUTH_INBOUND_SERVICE, null,
                         OAuthConstants.LogConstants.FAILED, "Signature validation failed.", "validate-jwt-access-token",
                         null);
@@ -137,7 +137,7 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
         return JWTUtils.parseJWT(validationReqDTO.getRequestDTO().getAccessToken().getIdentifier());
     }
 
-    private boolean validateSignature(SignedJWT signedJWT, IdentityProvider idp)
+    private boolean validateSignature(SignedJWT signedJWT, IdentityProvider idp, String tenantDomain)
             throws JOSEException, IdentityOAuth2Exception, ParseException {
 
         X509Certificate x509Certificate;
@@ -146,7 +146,15 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
 
         // Get certificate from tenant if available in claims.
         Optional<X509Certificate> certificate = JWTUtils.getCertificateFromClaims(jwtClaimsSet);
-        if (certificate.isPresent()) {
+        X509Certificate kidCertificate = null;
+        if (OAuth2Util.isResolveSigningKeyByKIDEnabled()) {
+            // Verify with the key entry of the signing tenant's keystore matching the 'kid', so that tokens signed
+            // with a previous key stay valid after a key rotation. Fall back to the default resolution otherwise.
+            kidCertificate = (X509Certificate) OAuth2Util.resolveSigningCertificateByKID(header, tenantDomain, null);
+        }
+        if (kidCertificate != null) {
+            x509Certificate = kidCertificate;
+        } else if (certificate.isPresent()) {
             x509Certificate = certificate.get();
         } else {
             x509Certificate = resolveSignerCertificate(header, idp);

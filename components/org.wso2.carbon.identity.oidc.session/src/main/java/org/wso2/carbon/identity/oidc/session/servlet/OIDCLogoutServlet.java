@@ -68,6 +68,7 @@ import org.wso2.carbon.utils.multitenancy.MultitenantUtils;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.security.cert.Certificate;
 import java.security.interfaces.RSAPublicKey;
 import java.text.ParseException;
 import java.util.Enumeration;
@@ -427,6 +428,15 @@ public class OIDCLogoutServlet extends HttpServlet {
                 publicKey = (RSAPublicKey) keyStoreManager.getDefaultPublicKey();
             }
             SignedJWT signedJWT = SignedJWT.parse(idToken);
+            if (OAuth2Util.isResolveSigningKeyByKIDEnabled()) {
+                // Verify with the key entry matching the 'kid', so that ID tokens signed with a previous key of the
+                // tenant stay valid after a key rotation. Fall back to the current key otherwise.
+                Certificate kidCertificate = OAuth2Util.resolveSigningCertificateByKID(signedJWT.getHeader(),
+                        tenantDomain, null);
+                if (kidCertificate != null) {
+                    publicKey = (RSAPublicKey) kidCertificate.getPublicKey();
+                }
+            }
             JWSVerifier verifier = new RSASSAVerifier(publicKey);
 
             return signedJWT.verify(verifier);
