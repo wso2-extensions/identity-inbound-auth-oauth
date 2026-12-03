@@ -75,25 +75,26 @@ public class RoleBasedScopeValidationHandler implements ScopeValidationHandler {
 
         try {
             AuthenticatedUser authenticatedUser = scopeValidationContext.getAuthenticatedUser();
+            String tenantDomain = authenticatedUser.getTenantDomain();
+            // When user is not accessing the resident organization, resolve the tenant domain of the accessing org.
+            if (!AuthzUtil.isUserAccessingResidentOrganization(authenticatedUser)) {
+                tenantDomain = resolveTenantDomainByOrgId(authenticatedUser.getAccessingOrganization());
+            }
+            // Org user roles are bound to the shared app, not the root app the request came in on.
+            String appId = resolveAppIdForUserOrganization(scopeValidationContext.getAppId(),
+                    scopeValidationContext.getAppTenantDomain(), tenantDomain);
             List<String> userRoles;
             if (isSubOrgImpersonationAllowed(appAuthorizedScopes) && isImpersonatedSubOrgUser(authenticatedUser)) {
                 userRoles = AuthzUtil.getSubOrgUserRoles(scopeValidationContext.getAuthenticatedUser().getUserId(),
                         scopeValidationContext.getAuthenticatedUser().getAccessingOrganization());
             } else {
                 userRoles = AuthzUtil.getUserRoles(scopeValidationContext.getAuthenticatedUser(),
-                        scopeValidationContext.getAppId());
+                        appId);
             }
             if (userRoles.isEmpty()) {
                 return new ArrayList<>();
             }
-            String tenantDomain = scopeValidationContext.getAuthenticatedUser().getTenantDomain();
-            // When user is not accessing the resident organization, resolve the tenant domain of the accessing org.
-            if (!AuthzUtil.isUserAccessingResidentOrganization(scopeValidationContext.getAuthenticatedUser())) {
-                tenantDomain = resolveTenantDomainByOrgId(scopeValidationContext.getAuthenticatedUser()
-                        .getAccessingOrganization());
-            }
-            List<String> filteredRoleIds = getFilteredRoleIds(userRoles, scopeValidationContext.getAppId(),
-                    scopeValidationContext.getAppTenantDomain(), tenantDomain);
+            List<String> filteredRoleIds = getFilteredRoleIds(userRoles, appId, tenantDomain);
             if (filteredRoleIds.isEmpty()) {
                 return new ArrayList<>();
             }
@@ -144,38 +145,51 @@ public class RoleBasedScopeValidationHandler implements ScopeValidationHandler {
     }
 
     /**
+     * Resolve the application id to use for the organization the user is accessing.
+     *
+     * <p>When the application lives in a different organization than the user, role associations are held by the
+     * shared application in the user's organization, so that id has to be used instead of the root app id.</p>
+     *
+     * @param appId           App id the request came in on.
+     * @param appTenantDomain Application tenant domain.
+     * @param tenantDomain    User organization tenant domain.
+     * @return Shared app id when one exists, the given app id otherwise.
+     * @throws IdentityOAuth2Exception if an error occurs while resolving the shared app id.
+     */
+    private String resolveAppIdForUserOrganization(String appId, String appTenantDomain, String tenantDomain)
+            throws IdentityOAuth2Exception {
+
+        if (StringUtils.equals(appTenantDomain, tenantDomain)) {
+            return appId;
+        }
+        try {
+            String appOrgId = OAuth2ServiceComponentHolder.getInstance().getOrganizationManager()
+                    .resolveOrganizationId(appTenantDomain);
+            String userOrgId = OAuth2ServiceComponentHolder.getInstance().getOrganizationManager()
+                    .resolveOrganizationId(tenantDomain);
+            String sharedAppId = OAuthComponentServiceHolder.getInstance().getApplicationManagementService()
+                    .getSharedAppId(appId, appOrgId, userOrgId);
+            return StringUtils.isNotBlank(sharedAppId) ? sharedAppId : appId;
+        } catch (OrganizationManagementException e) {
+            throw new IdentityOAuth2Exception("Error while resolving the organization ID of the tenant domain.", e);
+        } catch (IdentityApplicationManagementException e) {
+            throw new IdentityOAuth2Exception("Error while retrieving the shared app ID for app: " + appId, e);
+        }
+    }
+
+    /**
      * Get the filtered role ids.
      *
      * @param roleIds         Role id list.
-     * @param appId           App id.
-     * @param appTenantDomain Application tenant domain.
+     * @param appId           App id resolved for the user's organization.
      * @param tenantDomain    User organization tenant domain.
      * @return Filtered role ids.
      * @throws ScopeValidationHandlerException if an error occurs while retrieving filtered role id list.
      */
-    private List<String> getFilteredRoleIds(List<String> roleIds, String appId, String appTenantDomain,
-                                            String tenantDomain)
+    private List<String> getFilteredRoleIds(List<String> roleIds, String appId, String tenantDomain)
             throws ScopeValidationHandlerException, IdentityOAuth2Exception, IdentityRoleManagementException {
 
         List<String> rolesAssociatedWithApp;
-        if (!StringUtils.equals(appTenantDomain, tenantDomain)) {
-            try {
-                String appOrgId = OAuth2ServiceComponentHolder.getInstance().getOrganizationManager()
-                        .resolveOrganizationId(appTenantDomain);
-                String userOrgId = OAuth2ServiceComponentHolder.getInstance().getOrganizationManager()
-                        .resolveOrganizationId(tenantDomain);
-                String sharedAppId = OAuthComponentServiceHolder.getInstance().getApplicationManagementService()
-                        .getSharedAppId(appId, appOrgId, userOrgId);
-                if (StringUtils.isNotBlank(sharedAppId)) {
-                    appId = sharedAppId;
-                }
-            } catch (OrganizationManagementException e) {
-                throw new IdentityOAuth2Exception("Error while resolving the organization ID of the tenant domain.", e);
-            } catch (IdentityApplicationManagementException e) {
-                throw new IdentityOAuth2Exception("Error while retrieving the shared app ID for app: " + appId, e);
-            }
-        }
-
         String allowedAudience = getApplicationAllowedAudience(appId, tenantDomain);
 
         if (RoleConstants.APPLICATION.equalsIgnoreCase(allowedAudience)) {

@@ -58,6 +58,8 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
+import static org.wso2.carbon.identity.application.authentication.framework.util.FrameworkConstants.ORGANIZATION_LOGIN_IDP_NAME;
+import static org.wso2.carbon.identity.oauth2.impersonation.utils.Constants.IMPERSONATION_ORG_SCOPE_NAME;
 
 /**
  * Unit tests for {@link RoleBasedScopeValidationHandler}.
@@ -561,6 +563,157 @@ public class RoleBasedScopeValidationHandlerTest {
     public void testGetName() {
 
         assertEquals(handler.getName(), "RoleBasedScopeValidationHandler");
+    }
+
+    @Test
+    public void testValidateScopesResolvesSharedAppIdBeforeRoleResolution() throws Exception {
+
+        ScopeValidationContext ctx = buildContext("RBAC", "authorization_code", "USER",
+                APP_TENANT_DOMAIN, USER_TENANT_DOMAIN);
+
+        authzUtilMockedStatic.when(() -> AuthzUtil.getUserRoles(any(), anyString()))
+                .thenReturn(Arrays.asList(ROLE_ID_1));
+        authzUtilMockedStatic.when(() -> AuthzUtil.isUserAccessingResidentOrganization(any())).thenReturn(false);
+        when(authenticatedUser.getAccessingOrganization()).thenReturn(USER_ORG_ID);
+        when(organizationManager.resolveTenantDomain(USER_ORG_ID)).thenReturn(USER_TENANT_DOMAIN);
+
+        when(organizationManager.resolveOrganizationId(APP_TENANT_DOMAIN)).thenReturn(APP_ORG_ID);
+        when(organizationManager.resolveOrganizationId(USER_TENANT_DOMAIN)).thenReturn(USER_ORG_ID);
+        when(applicationManagementService.getSharedAppId(APP_ID, APP_ORG_ID, USER_ORG_ID))
+                .thenReturn(SHARED_APP_ID);
+
+        when(appMgtServiceForAudience.getAllowedAudienceForRoleAssociation(SHARED_APP_ID, USER_TENANT_DOMAIN))
+                .thenReturn(RoleConstants.APPLICATION);
+        when(applicationManagementService.getTenantIdByApp(SHARED_APP_ID)).thenReturn(2);
+        when(applicationManagementService.getAssociatedRolesOfApplication(eq(SHARED_APP_ID), any()))
+                .thenReturn(Collections.emptyList());
+        authzUtilMockedStatic.when(() -> AuthzUtil.getAssociatedScopesForRoles(any(), anyString()))
+                .thenReturn(Collections.emptyList());
+
+        handler.validateScopes(Arrays.asList("scope1"), Arrays.asList("scope1"), ctx);
+
+        // Role lookup must use the shared app id; the root app id never matches a sub-org role's audience.
+        authzUtilMockedStatic.verify(() -> AuthzUtil.getUserRoles(authenticatedUser, SHARED_APP_ID));
+        authzUtilMockedStatic.verify(() -> AuthzUtil.getUserRoles(authenticatedUser, APP_ID), never());
+    }
+
+    @Test
+    public void testValidateScopesKeepsRequestAppIdWhenUserResidesInAppTenant() throws Exception {
+
+        ScopeValidationContext ctx = buildContext("RBAC", "authorization_code", "USER",
+                APP_TENANT_DOMAIN, APP_TENANT_DOMAIN);
+
+        authzUtilMockedStatic.when(() -> AuthzUtil.getUserRoles(any(), anyString()))
+                .thenReturn(Arrays.asList(ROLE_ID_1));
+        authzUtilMockedStatic.when(() -> AuthzUtil.isUserAccessingResidentOrganization(any())).thenReturn(true);
+
+        when(appMgtServiceForAudience.getAllowedAudienceForRoleAssociation(APP_ID, APP_TENANT_DOMAIN))
+                .thenReturn(RoleConstants.APPLICATION);
+        when(applicationManagementService.getTenantIdByApp(APP_ID)).thenReturn(1);
+        when(applicationManagementService.getAssociatedRolesOfApplication(eq(APP_ID), any()))
+                .thenReturn(Collections.emptyList());
+        authzUtilMockedStatic.when(() -> AuthzUtil.getAssociatedScopesForRoles(any(), anyString()))
+                .thenReturn(Collections.emptyList());
+
+        handler.validateScopes(Arrays.asList("scope1"), Arrays.asList("scope1"), ctx);
+
+        authzUtilMockedStatic.verify(() -> AuthzUtil.getUserRoles(authenticatedUser, APP_ID));
+        verify(applicationManagementService, never()).getSharedAppId(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    public void testValidateScopesKeepsRequestAppIdWhenNoSharedAppExists() throws Exception {
+
+        ScopeValidationContext ctx = buildContext("RBAC", "authorization_code", "USER",
+                APP_TENANT_DOMAIN, USER_TENANT_DOMAIN);
+
+        authzUtilMockedStatic.when(() -> AuthzUtil.getUserRoles(any(), anyString()))
+                .thenReturn(Arrays.asList(ROLE_ID_1));
+        authzUtilMockedStatic.when(() -> AuthzUtil.isUserAccessingResidentOrganization(any())).thenReturn(false);
+        when(authenticatedUser.getAccessingOrganization()).thenReturn(USER_ORG_ID);
+        when(organizationManager.resolveTenantDomain(USER_ORG_ID)).thenReturn(USER_TENANT_DOMAIN);
+
+        when(organizationManager.resolveOrganizationId(APP_TENANT_DOMAIN)).thenReturn(APP_ORG_ID);
+        when(organizationManager.resolveOrganizationId(USER_TENANT_DOMAIN)).thenReturn(USER_ORG_ID);
+        // Legacy SaaS app: no fragment app in the user's org.
+        when(applicationManagementService.getSharedAppId(APP_ID, APP_ORG_ID, USER_ORG_ID)).thenReturn("");
+
+        when(appMgtServiceForAudience.getAllowedAudienceForRoleAssociation(APP_ID, USER_TENANT_DOMAIN))
+                .thenReturn(RoleConstants.APPLICATION);
+        when(applicationManagementService.getTenantIdByApp(APP_ID)).thenReturn(1);
+        when(applicationManagementService.getAssociatedRolesOfApplication(eq(APP_ID), any()))
+                .thenReturn(Collections.emptyList());
+        authzUtilMockedStatic.when(() -> AuthzUtil.getAssociatedScopesForRoles(any(), anyString()))
+                .thenReturn(Collections.emptyList());
+
+        handler.validateScopes(Arrays.asList("scope1"), Arrays.asList("scope1"), ctx);
+
+        authzUtilMockedStatic.verify(() -> AuthzUtil.getUserRoles(authenticatedUser, APP_ID));
+    }
+
+    @Test
+    public void testValidateScopesOrganizationAudienceResolvesAudienceFromSharedApp() throws Exception {
+
+        ScopeValidationContext ctx = buildContext("RBAC", "authorization_code", "USER",
+                APP_TENANT_DOMAIN, USER_TENANT_DOMAIN);
+
+        authzUtilMockedStatic.when(() -> AuthzUtil.getUserRoles(any(), anyString()))
+                .thenReturn(Arrays.asList(ROLE_ID_1));
+        authzUtilMockedStatic.when(() -> AuthzUtil.isUserAccessingResidentOrganization(any())).thenReturn(false);
+        when(authenticatedUser.getAccessingOrganization()).thenReturn(USER_ORG_ID);
+        when(organizationManager.resolveTenantDomain(USER_ORG_ID)).thenReturn(USER_TENANT_DOMAIN);
+        when(organizationManager.resolveOrganizationId(APP_TENANT_DOMAIN)).thenReturn(APP_ORG_ID);
+        when(organizationManager.resolveOrganizationId(USER_TENANT_DOMAIN)).thenReturn(USER_ORG_ID);
+        when(applicationManagementService.getSharedAppId(APP_ID, APP_ORG_ID, USER_ORG_ID))
+                .thenReturn(SHARED_APP_ID);
+
+        when(appMgtServiceForAudience.getAllowedAudienceForRoleAssociation(SHARED_APP_ID, USER_TENANT_DOMAIN))
+                .thenReturn(RoleConstants.ORGANIZATION);
+        when(roleManagementService.getRoles(anyString(), eq(100), eq(1), any(), any(), eq(USER_TENANT_DOMAIN)))
+                .thenReturn(Collections.singletonList(buildRoleBasicInfo(ROLE_ID_1)));
+        authzUtilMockedStatic.when(() -> AuthzUtil.getAssociatedScopesForRoles(eq(Arrays.asList(ROLE_ID_1)),
+                eq(USER_TENANT_DOMAIN))).thenReturn(Arrays.asList("scope1"));
+
+        List<String> result = handler.validateScopes(Arrays.asList("scope1"), Arrays.asList("scope1"), ctx);
+
+        assertEquals(result, Arrays.asList("scope1"));
+        // Audience is now asked of the shared app; SharedRoleMgtListener mirrors the root app's value onto it.
+        verify(appMgtServiceForAudience).getAllowedAudienceForRoleAssociation(SHARED_APP_ID, USER_TENANT_DOMAIN);
+        verify(appMgtServiceForAudience, never()).getAllowedAudienceForRoleAssociation(APP_ID, USER_TENANT_DOMAIN);
+        authzUtilMockedStatic.verify(() -> AuthzUtil.getUserRoles(authenticatedUser, SHARED_APP_ID));
+    }
+
+    @Test
+    public void testValidateScopesImpersonationFiltersAgainstSharedApp() throws Exception {
+
+        ScopeValidationContext ctx = buildContext("RBAC", "authorization_code", "USER",
+                APP_TENANT_DOMAIN, USER_TENANT_DOMAIN);
+
+        authzUtilMockedStatic.when(() -> AuthzUtil.isUserAccessingResidentOrganization(any())).thenReturn(false);
+        when(authenticatedUser.getAccessingOrganization()).thenReturn(USER_ORG_ID);
+        when(organizationManager.resolveTenantDomain(USER_ORG_ID)).thenReturn(USER_TENANT_DOMAIN);
+        when(authenticatedUser.isFederatedUser()).thenReturn(true);
+        when(authenticatedUser.getFederatedIdPName()).thenReturn(ORGANIZATION_LOGIN_IDP_NAME);
+        when(authenticatedUser.getUserId()).thenReturn("sub-org-user-id");
+        authzUtilMockedStatic.when(() -> AuthzUtil.getSubOrgUserRoles("sub-org-user-id", USER_ORG_ID))
+                .thenReturn(Arrays.asList(ROLE_ID_1));
+
+        when(organizationManager.resolveOrganizationId(APP_TENANT_DOMAIN)).thenReturn(APP_ORG_ID);
+        when(organizationManager.resolveOrganizationId(USER_TENANT_DOMAIN)).thenReturn(USER_ORG_ID);
+        when(applicationManagementService.getSharedAppId(APP_ID, APP_ORG_ID, USER_ORG_ID))
+                .thenReturn(SHARED_APP_ID);
+        when(appMgtServiceForAudience.getAllowedAudienceForRoleAssociation(SHARED_APP_ID, USER_TENANT_DOMAIN))
+                .thenReturn(RoleConstants.APPLICATION);
+        when(applicationManagementService.getTenantIdByApp(SHARED_APP_ID)).thenReturn(2);
+        when(applicationManagementService.getAssociatedRolesOfApplication(eq(SHARED_APP_ID), any()))
+                .thenReturn(Collections.emptyList());
+
+        handler.validateScopes(Arrays.asList("scope1"), Arrays.asList(IMPERSONATION_ORG_SCOPE_NAME), ctx);
+
+        // The impersonation path filters against the shared app, not the root app the request came in on.
+        verify(applicationManagementService).getSharedAppId(APP_ID, APP_ORG_ID, USER_ORG_ID);
+        verify(applicationManagementService).getAssociatedRolesOfApplication(eq(SHARED_APP_ID), any());
+        verify(applicationManagementService, never()).getAssociatedRolesOfApplication(eq(APP_ID), any());
     }
 
     private RoleBasicInfo buildRoleBasicInfo(String roleId) {
