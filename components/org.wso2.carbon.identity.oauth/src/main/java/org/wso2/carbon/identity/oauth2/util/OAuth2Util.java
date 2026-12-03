@@ -79,6 +79,7 @@ import org.wso2.carbon.identity.application.common.util.IdentityApplicationManag
 import org.wso2.carbon.identity.application.mgt.ApplicationManagementService;
 import org.wso2.carbon.identity.base.IdentityConstants;
 import org.wso2.carbon.identity.base.IdentityException;
+import org.wso2.carbon.identity.base.IdentityRuntimeException;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
 import org.wso2.carbon.identity.core.ServiceURLBuilder;
 import org.wso2.carbon.identity.core.URLBuilderException;
@@ -3372,8 +3373,11 @@ public class OAuth2Util {
                         ". Using the default certificate resolution.");
             }
         } catch (IdentityOAuth2Exception e) {
-            log.warn("Error while resolving the signing certificate by kid for tenant: " + tenantDomain +
-                    ". Using the default certificate resolution.", e);
+            log.warn("Could not resolve the signing certificate by kid for tenant: " + tenantDomain +
+                    ". Using the default certificate resolution. Cause: " + e.getMessage());
+            if (log.isDebugEnabled()) {
+                log.debug("Error while resolving the signing certificate by kid for tenant: " + tenantDomain, e);
+            }
         }
         return defaultCertificate;
     }
@@ -3395,13 +3399,23 @@ public class OAuth2Util {
      * @param tenantDomain Signing tenant domain.
      * @param kid          'kid' in the JWT header.
      * @param algorithm    Signature algorithm of the JWT.
-     * @return Certificate of the matching key entry, or null if no key entry matches.
+     * @return Certificate of the matching key entry, or null if the tenant does not exist or no key entry matches.
      * @throws IdentityOAuth2Exception If the keystore cannot be loaded or read.
      */
     private static Certificate getKeyEntryCertificateByKID(String tenantDomain, String kid, JWSAlgorithm algorithm)
             throws IdentityOAuth2Exception {
 
-        int tenantId = IdentityTenantUtil.getTenantId(tenantDomain);
+        int tenantId;
+        try {
+            tenantId = IdentityTenantUtil.getTenantId(tenantDomain);
+        } catch (IdentityRuntimeException e) {
+            // The signing tenant can come from a claim of a JWT whose signature is not verified yet, so it may not
+            // exist. Skip the keystore lookup without logging a warning for every such JWT.
+            if (log.isDebugEnabled()) {
+                log.debug("Cannot resolve the signing certificate by kid. Invalid tenant domain: " + tenantDomain, e);
+            }
+            return null;
+        }
         try {
             IdentityTenantUtil.initializeRegistry(tenantId, tenantDomain);
         } catch (IdentityException e) {

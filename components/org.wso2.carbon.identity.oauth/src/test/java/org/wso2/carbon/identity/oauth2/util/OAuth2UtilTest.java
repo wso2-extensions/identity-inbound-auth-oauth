@@ -52,6 +52,7 @@ import org.wso2.carbon.identity.application.common.model.Property;
 import org.wso2.carbon.identity.application.common.model.ServiceProvider;
 import org.wso2.carbon.identity.application.common.util.IdentityApplicationManagementUtil;
 import org.wso2.carbon.identity.application.mgt.ApplicationManagementService;
+import org.wso2.carbon.identity.base.IdentityRuntimeException;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.core.internal.IdentityCoreServiceComponent;
@@ -2490,6 +2491,25 @@ public class OAuth2UtilTest extends PowerMockIdentityBaseTest {
                     "An ID token signed with the current key should be valid when no key entry matches the kid.");
             assertFalse(OAuth2Util.validateIdToken(signIdToken(keyStore, KID_TEST_PREVIOUS_ALIAS, unknownKIDHeader)),
                     "An ID token signed with a previous key should be invalid when no key entry matches the kid.");
+        });
+    }
+
+    @Test
+    public void testResolveSigningCertificateByKIDForUnknownTenant() throws Exception {
+
+        runWithRotatedKeyStore(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME, (keyStoreManager, keyStore) -> {
+            String unknownTenantDomain = "unknown.com";
+            Certificate currentCert = keyStore.getCertificate(KID_TEST_CURRENT_ALIAS);
+            JWSHeader header = buildHeaderWithKID(keyStore.getCertificate(KID_TEST_PREVIOUS_ALIAS),
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+            when(IdentityTenantUtil.getTenantId(unknownTenantDomain))
+                    .thenThrow(IdentityRuntimeException.error("Invalid tenant domain " + unknownTenantDomain));
+
+            assertEquals(OAuth2Util.resolveSigningCertificateByKID(header, unknownTenantDomain, currentCert),
+                    currentCert, "The default certificate should be returned when the tenant does not exist.");
+            assertNull(OAuth2Util.resolveSigningCertificateByKID(header, unknownTenantDomain, null));
+            verify(keyStoreManager, never()).getPrimaryKeyStore();
+            verify(keyStoreManager, never()).getKeyStore(anyString());
         });
     }
 
