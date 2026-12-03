@@ -314,6 +314,56 @@ public class EndpointUtilTest {
 
     }
 
+    @DataProvider(name = "provideBasicAuthCredentials")
+    public Object[][] provideBasicAuthCredentials() {
+
+        return new Object[][]{
+                // user:pass before Base64, URL decoding enabled, expected client id, expected secret.
+                // null expected values mean the header must be rejected.
+                {"myClientId:mySecret", false, "myClientId", "mySecret"},
+                {"myClientId:my:Secret", false, "myClientId", "my:Secret"},
+                {"myClientId:mySecret:", false, "myClientId", "mySecret:"},
+                {"my%5FClient:my%5FSecret", false, "my%5FClient", "my%5FSecret"},
+                {"myClientId:p+ss%word", false, "myClientId", "p+ss%word"},
+                {":mySecret", false, "", "mySecret"},
+                {"myClientId:", false, null, null},
+                {":", false, null, null},
+                {"myClientId", false, null, null},
+                {"myClientId:mySecret", true, "myClientId", "mySecret"},
+                {"my%5FClient:my%5FSecret", true, "my_Client", "my_Secret"},
+                {"myClientId:my%3ASecret", true, "myClientId", "my:Secret"},
+                {"myClientId:a%3Ab:c", true, "myClientId", "a:b:c"},
+                {"myClientId:p+ss", true, "myClientId", "p ss"},
+                {"myClientId:abc%zz", true, null, null},
+                {"myClientId:abc%", true, null, null},
+                {"myClientId:", true, null, null},
+        };
+    }
+
+    @Test(dataProvider = "provideBasicAuthCredentials")
+    public void testExtractCredentialsFromAuthzHeaderParsing(String userPass, boolean urlDecode,
+                                                             String expectedClientId, String expectedSecret)
+            throws Exception {
+
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(urlDecode);
+            String header = "Basic " + java.util.Base64.getEncoder().encodeToString(
+                    userPass.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try {
+                String[] credentials = EndpointUtil.extractCredentialsFromAuthzHeader(header);
+                Assert.assertNotNull(expectedClientId, "Header should have been rejected: " + userPass);
+                Assert.assertEquals(credentials.length, 2);
+                Assert.assertEquals(credentials[0], expectedClientId);
+                Assert.assertEquals(credentials[1], expectedSecret);
+            } catch (OAuthClientException e) {
+                Assert.assertNull(expectedClientId, "Header should have been accepted: " + userPass);
+                Assert.assertTrue(e.getMessage().startsWith("Error decoding authorization header"),
+                        e.getMessage());
+                Assert.assertFalse(e.getMessage().contains("zz"), "Error message leaks the credential.");
+            }
+        }
+    }
+
     @DataProvider(name = "provideDataForUserConsentURL")
     public Object[][] provideDataForUserConsentURL() {
 

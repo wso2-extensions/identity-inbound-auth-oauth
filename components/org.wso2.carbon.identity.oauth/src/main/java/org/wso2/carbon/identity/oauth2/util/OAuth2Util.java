@@ -446,6 +446,8 @@ public class OAuth2Util {
     private static final String ALLOW_SESSION_BOUND_TOKENS_AFTER_IDLE_SESSION_EXPIRY =
             "OAuth.AllowSessionBoundTokensAfterIdleSessionExpiry";
     private static final String DROP_UNREQUESTED_OIDC_SCOPES = "OAuth.DropUnrequestedOIDCScopes";
+    private static final String URL_DECODE_BASIC_AUTH_CLIENT_CREDENTIALS =
+            "OAuth.URLDecodeBasicAuthClientCredentials";
 
     private OAuth2Util() {
 
@@ -7435,6 +7437,17 @@ public class OAuth2Util {
             return true;
         }
         return Boolean.parseBoolean(property);
+    }
+
+    /**
+     * Check whether the client id and client secret received in the HTTP Basic authorization header should be
+     * URL decoded (application/x-www-form-urlencoded) after Base64 decoding, as described in RFC 6749 section 2.3.1.
+     *
+     * @return true if the client credentials should be URL decoded, false otherwise.
+     */
+    public static boolean isURLDecodeBasicAuthClientCredentialsEnabled() {
+
+        return Boolean.parseBoolean(IdentityUtil.getProperty(URL_DECODE_BASIC_AUTH_CLIENT_CREDENTIALS));
     }
 
     /**
