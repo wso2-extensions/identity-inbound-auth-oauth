@@ -93,6 +93,7 @@ import org.wso2.carbon.identity.oauth2.RequestObjectException;
 import org.wso2.carbon.identity.oauth2.agent.exceptions.AgentConfigMgtException;
 import org.wso2.carbon.identity.oauth2.bean.OAuthClientAuthnContext;
 import org.wso2.carbon.identity.oauth2.bean.Scope;
+import org.wso2.carbon.identity.oauth2.client.authentication.OAuthClientAuthnException;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2ClientValidationResponseDTO;
 import org.wso2.carbon.identity.oauth2.internal.OAuth2ServiceComponentHolder;
 import org.wso2.carbon.identity.oauth2.model.CarbonOAuthAuthzRequest;
@@ -119,10 +120,8 @@ import java.io.UnsupportedEncodingException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -263,16 +262,14 @@ public class EndpointUtil {
                 try {
                     byte[] decodedBytes = Base64.getDecoder().decode(authHeaderComponents[1].trim());
                     String userNamePassword = new String(decodedBytes, Charsets.UTF_8);
-                    // RFC 7617 section 2: only the first colon separates the client id from the client secret.
-                    String[] credentials = userNamePassword.split(":", 2);
-                    if (credentials.length == 2 && StringUtils.isNotEmpty(credentials[1])) {
-                        if (OAuth2Util.isURLDecodeBasicAuthClientCredentialsEnabled()) {
-                            return urlDecodeClientCredentials(credentials);
-                        }
+                    String[] credentials = OAuth2Util.parseBasicAuthClientCredentials(userNamePassword);
+                    if (credentials != null) {
                         return credentials;
                     }
                 } catch (IllegalArgumentException e) {
                     throw new OAuthClientException("Error decoding authorization header. " + e.getMessage());
+                } catch (OAuthClientAuthnException e) {
+                    throw new OAuthClientException(e.getMessage());
                 }
             } else {
                 errMsg = "Error decoding authorization header. Unsupported authentication type: " +
@@ -280,27 +277,6 @@ public class EndpointUtil {
             }
         }
         throw new OAuthClientException(errMsg);
-    }
-
-    /**
-     * URL decodes (application/x-www-form-urlencoded) the client id and client secret, as described in
-     * RFC 6749 section 2.3.1. The values are decoded after the split, so an encoded colon in the secret is not
-     * treated as the separator.
-     *
-     * @param credentials Client id as the first element and client secret as the second element.
-     * @return The decoded client id and client secret.
-     * @throws OAuthClientException If a value is not a valid URL encoded string.
-     */
-    private static String[] urlDecodeClientCredentials(String[] credentials) throws OAuthClientException {
-
-        try {
-            return new String[]{URLDecoder.decode(credentials[0], StandardCharsets.UTF_8.name()),
-                    URLDecoder.decode(credentials[1], StandardCharsets.UTF_8.name())};
-        } catch (IllegalArgumentException | UnsupportedEncodingException e) {
-            // The exception message contains part of the credential, so it is not added to the error message.
-            throw new OAuthClientException("Error decoding authorization header. Client credentials are not " +
-                    "properly URL encoded.");
-        }
     }
 
     /**

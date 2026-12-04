@@ -114,6 +114,7 @@ public class BasicAuthClientAuthenticatorTest {
                                        boolean authenticationResult) throws Exception {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             OAuthClientAuthnContext oAuthClientAuthnContext = (OAuthClientAuthnContext) oAuthClientAuthnContextObj;
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
 
@@ -155,6 +156,7 @@ public class BasicAuthClientAuthenticatorTest {
                                                Object oAuthClientAuthnContextObj, Object exception) throws Exception {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             OAuthClientAuthnContext oAuthClientAuthnContext = (OAuthClientAuthnContext) oAuthClientAuthnContextObj;
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
 
@@ -348,6 +350,8 @@ public class BasicAuthClientAuthenticatorTest {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
             oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(urlDecode);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
             try {
                 String[] credentials = BasicAuthClientAuthenticator.extractCredentialsFromAuthzHeader(
                         basicHeader(userPass), new OAuthClientAuthnContext());
@@ -367,6 +371,8 @@ public class BasicAuthClientAuthenticatorTest {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
             oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(true);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
             try {
                 BasicAuthClientAuthenticator.extractCredentialsFromAuthzHeader(
                         basicHeader("someclientid:secretpart%zq"), new OAuthClientAuthnContext());
@@ -396,6 +402,8 @@ public class BasicAuthClientAuthenticatorTest {
         int trailingColonChanged = 0;
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
             oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(false);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
             for (String userPass : inputs) {
                 String[] previous = parseAsBefore(userPass);
                 String[] current;
@@ -479,6 +487,8 @@ public class BasicAuthClientAuthenticatorTest {
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
             when(httpServletRequest.getHeader(HTTPConstants.HEADER_AUTHORIZATION)).thenReturn(basicHeader(userPass));
             oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(urlDecode);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
             oAuth2Util.when(() -> OAuth2Util.authenticateClient(anyString(), anyString(), nullable(String.class)))
                     .thenReturn(false);
             oAuth2Util.when(() -> OAuth2Util.authenticateClient(eq(expectedClientId), eq(expectedSecret),

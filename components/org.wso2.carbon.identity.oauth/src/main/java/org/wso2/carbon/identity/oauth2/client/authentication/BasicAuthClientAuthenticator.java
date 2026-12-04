@@ -34,9 +34,6 @@ import org.wso2.carbon.identity.oauth2.bean.OAuthClientAuthnContext;
 import org.wso2.carbon.identity.oauth2.model.ClientAuthenticationMethodModel;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -52,7 +49,6 @@ import javax.servlet.http.HttpServletRequest;
 public class BasicAuthClientAuthenticator extends AbstractOAuthClientAuthenticator {
 
     private static final Log log = LogFactory.getLog(BasicAuthClientAuthenticator.class);
-    private static final String CREDENTIAL_SEPARATOR = ":";
     private static final String SIMPLE_CASE_AUTHORIZATION_HEADER = "authorization";
     private static final String BASIC_PREFIX = "Basic";
     private static final int CREDENTIAL_LENGTH = 2;
@@ -266,12 +262,8 @@ public class BasicAuthClientAuthenticator extends AbstractOAuthClientAuthenticat
             if (authHeaderComponents.length == CREDENTIAL_LENGTH) {
                 byte[] decodedBytes = Base64.getDecoder().decode(authHeaderComponents[1].trim());
                 String userNamePassword = new String(decodedBytes, Charsets.UTF_8);
-                // RFC 7617 section 2: only the first colon separates the client id from the client secret.
-                String[] credentials = userNamePassword.split(CREDENTIAL_SEPARATOR, CREDENTIAL_LENGTH);
-                if (credentials.length == CREDENTIAL_LENGTH && StringUtils.isNotEmpty(credentials[1])) {
-                    if (OAuth2Util.isURLDecodeBasicAuthClientCredentialsEnabled()) {
-                        return urlDecodeClientCredentials(credentials);
-                    }
+                String[] credentials = OAuth2Util.parseBasicAuthClientCredentials(userNamePassword);
+                if (credentials != null) {
                     return credentials;
                 }
             }
@@ -283,27 +275,6 @@ public class BasicAuthClientAuthenticator extends AbstractOAuthClientAuthenticat
         String errMsg = "Error decoding authorization header. Space delimited \"<authMethod> <base64Hash>\" format " +
                 "violated.";
         throw new OAuthClientAuthnException(errMsg, OAuth2ErrorCodes.INVALID_CLIENT);
-    }
-
-    /**
-     * URL decodes (application/x-www-form-urlencoded) the client id and client secret, as described in
-     * RFC 6749 section 2.3.1. The values are decoded after the split, so an encoded colon in the secret is not
-     * treated as the separator.
-     *
-     * @param credentials Client id as the first element and client secret as the second element.
-     * @return The decoded client id and client secret.
-     * @throws OAuthClientAuthnException If a value is not a valid URL encoded string.
-     */
-    private static String[] urlDecodeClientCredentials(String[] credentials) throws OAuthClientAuthnException {
-
-        try {
-            return new String[]{URLDecoder.decode(credentials[0], StandardCharsets.UTF_8.name()),
-                    URLDecoder.decode(credentials[1], StandardCharsets.UTF_8.name())};
-        } catch (IllegalArgumentException | UnsupportedEncodingException e) {
-            // The exception message contains part of the credential, so it is not added to the error message.
-            throw new OAuthClientAuthnException("Error decoding authorization header. Client credentials are " +
-                    "not properly URL encoded.", OAuth2ErrorCodes.INVALID_CLIENT);
-        }
     }
 
     /**

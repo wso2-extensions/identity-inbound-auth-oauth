@@ -347,6 +347,8 @@ public class EndpointUtilTest {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
             oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(urlDecode);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
             String header = "Basic " + java.util.Base64.getEncoder().encodeToString(
                     userPass.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             try {
