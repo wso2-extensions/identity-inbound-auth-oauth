@@ -49,7 +49,6 @@ import javax.servlet.http.HttpServletRequest;
 public class BasicAuthClientAuthenticator extends AbstractOAuthClientAuthenticator {
 
     private static final Log log = LogFactory.getLog(BasicAuthClientAuthenticator.class);
-    private static final String CREDENTIAL_SEPARATOR = ":";
     private static final String SIMPLE_CASE_AUTHORIZATION_HEADER = "authorization";
     private static final String BASIC_PREFIX = "Basic";
     private static final int CREDENTIAL_LENGTH = 2;
@@ -263,8 +262,8 @@ public class BasicAuthClientAuthenticator extends AbstractOAuthClientAuthenticat
             if (authHeaderComponents.length == CREDENTIAL_LENGTH) {
                 byte[] decodedBytes = Base64.getDecoder().decode(authHeaderComponents[1].trim());
                 String userNamePassword = new String(decodedBytes, Charsets.UTF_8);
-                String[] credentials = userNamePassword.split(CREDENTIAL_SEPARATOR);
-                if (credentials.length == CREDENTIAL_LENGTH) {
+                String[] credentials = OAuth2Util.parseBasicAuthClientCredentials(userNamePassword);
+                if (credentials != null) {
                     return credentials;
                 }
             }

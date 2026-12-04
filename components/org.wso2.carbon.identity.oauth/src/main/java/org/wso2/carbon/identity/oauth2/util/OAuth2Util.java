@@ -196,10 +196,12 @@ import org.wso2.carbon.utils.multitenancy.MultitenantUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
 import java.net.HttpCookie;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyStoreException;
@@ -446,6 +448,9 @@ public class OAuth2Util {
     private static final String ALLOW_SESSION_BOUND_TOKENS_AFTER_IDLE_SESSION_EXPIRY =
             "OAuth.AllowSessionBoundTokensAfterIdleSessionExpiry";
     private static final String DROP_UNREQUESTED_OIDC_SCOPES = "OAuth.DropUnrequestedOIDCScopes";
+    private static final String URL_DECODE_BASIC_AUTH_CLIENT_CREDENTIALS =
+            "OAuth.URLDecodeBasicAuthClientCredentials";
+    private static final String BASIC_AUTH_CREDENTIAL_SEPARATOR = ":";
 
     private OAuth2Util() {
 
@@ -7435,6 +7440,48 @@ public class OAuth2Util {
             return true;
         }
         return Boolean.parseBoolean(property);
+    }
+
+    /**
+     * Check whether the client id and client secret received in the HTTP Basic authorization header should be
+     * URL decoded (application/x-www-form-urlencoded) after Base64 decoding, as described in RFC 6749 section 2.3.1.
+     *
+     * @return true if the client credentials should be URL decoded, false otherwise.
+     */
+    public static boolean isURLDecodeBasicAuthClientCredentialsEnabled() {
+
+        return Boolean.parseBoolean(IdentityUtil.getProperty(URL_DECODE_BASIC_AUTH_CLIENT_CREDENTIALS));
+    }
+
+    /**
+     * Splits the Base64 decoded value of an HTTP Basic authorization header into the client id and the client
+     * secret. Only the first colon separates the two values (RFC 7617 section 2). If
+     * {@link #isURLDecodeBasicAuthClientCredentialsEnabled()} is true, both values are URL decoded
+     * (application/x-www-form-urlencoded) after the split, as described in RFC 6749 section 2.3.1, so an encoded
+     * colon in the secret is not treated as the separator.
+     *
+     * @param userNamePassword Base64 decoded value of the authorization header, in the form client_id:client_secret.
+     * @return An array with the client id as the first element and the client secret as the second element, or
+     * null if the value has no colon or the client secret is empty.
+     * @throws OAuthClientAuthnException If URL decoding is enabled and a value is not a valid URL encoded string.
+     */
+    public static String[] parseBasicAuthClientCredentials(String userNamePassword) throws OAuthClientAuthnException {
+
+        String[] credentials = userNamePassword.split(BASIC_AUTH_CREDENTIAL_SEPARATOR, 2);
+        if (credentials.length != 2 || StringUtils.isEmpty(credentials[1])) {
+            return null;
+        }
+        if (!isURLDecodeBasicAuthClientCredentialsEnabled()) {
+            return credentials;
+        }
+        try {
+            return new String[]{URLDecoder.decode(credentials[0], StandardCharsets.UTF_8.name()),
+                    URLDecoder.decode(credentials[1], StandardCharsets.UTF_8.name())};
+        } catch (IllegalArgumentException | UnsupportedEncodingException e) {
+            // The exception message contains part of the credential, so it is not added to the error message.
+            throw new OAuthClientAuthnException("Error decoding authorization header. Client credentials are " +
+                    "not properly URL encoded.", OAuth2ErrorCodes.INVALID_CLIENT);
+        }
     }
 
     /**

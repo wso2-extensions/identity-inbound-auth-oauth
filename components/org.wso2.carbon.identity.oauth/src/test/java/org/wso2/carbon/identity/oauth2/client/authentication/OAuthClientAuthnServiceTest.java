@@ -161,6 +161,7 @@ public class OAuthClientAuthnServiceTest {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class);
              MockedStatic<FapiUtil> fapiUtil = mockStatic(FapiUtil.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             if (disableSampleAuthenticator) {
                 sampleClientAuthenticator.enabled = false;
             }
@@ -202,6 +203,7 @@ public class OAuthClientAuthnServiceTest {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class);
              MockedStatic<FapiUtil> fapiUtil = mockStatic(FapiUtil.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             HashMap<String, List> bodyParams = new HashMap<>();
             bodyParams.put(OAuth.OAUTH_CLIENT_ID, Arrays.asList(CLIENT_ID));
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
@@ -236,6 +238,7 @@ public class OAuthClientAuthnServiceTest {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class);
              MockedStatic<FapiUtil> fapiUtil = mockStatic(FapiUtil.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             HashMap<String, List> bodyParams = new HashMap<>();
             bodyParams.put(OAuth.OAUTH_CLIENT_ID, Arrays.asList(CLIENT_ID));
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);

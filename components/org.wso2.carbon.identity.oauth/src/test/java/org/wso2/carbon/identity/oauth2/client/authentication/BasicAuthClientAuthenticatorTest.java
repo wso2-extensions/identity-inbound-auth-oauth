@@ -45,6 +45,8 @@ import java.util.List;
 import javax.servlet.http.HttpServletRequest;
 
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -112,6 +114,7 @@ public class BasicAuthClientAuthenticatorTest {
                                        boolean authenticationResult) throws Exception {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             OAuthClientAuthnContext oAuthClientAuthnContext = (OAuthClientAuthnContext) oAuthClientAuthnContextObj;
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
 
@@ -153,6 +156,7 @@ public class BasicAuthClientAuthenticatorTest {
                                                Object oAuthClientAuthnContextObj, Object exception) throws Exception {
 
         try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString())).thenCallRealMethod();
             OAuthClientAuthnContext oAuthClientAuthnContext = (OAuthClientAuthnContext) oAuthClientAuthnContextObj;
             HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
 
@@ -290,6 +294,211 @@ public class BasicAuthClientAuthenticatorTest {
         when(httpServletRequest.getHeader(headerName)).thenReturn(headerValue);
         basicAuthClientAuthenticator.getClientId(httpServletRequest, bodyContent, new
                 OAuthClientAuthnContext());
+    }
+
+    @DataProvider(name = "basicAuthCredentialParsingData")
+    public Object[][] basicAuthCredentialParsingData() {
+
+        return new Object[][]{
+                // user:pass before Base64, URL decoding enabled, expected client id, expected secret.
+                // null expected values mean the header must be rejected.
+
+                // URL decoding disabled (default).
+                {"someclientid:someclientsecret", false, "someclientid", "someclientsecret"},
+                {"some_client_id:some_secret", false, "some_client_id", "some_secret"},
+                // RFC 7617: only the first colon separates the client id from the secret.
+                {"someclientid:some:secret", false, "someclientid", "some:secret"},
+                {"someclientid::secret", false, "someclientid", ":secret"},
+                {"someclientid:secret:", false, "someclientid", "secret:"},
+                {"someclientid::", false, "someclientid", ":"},
+                // Encoded values are not decoded when the configuration is disabled.
+                {"some%5Fclient%5Fid:some%5Fsecret", false, "some%5Fclient%5Fid", "some%5Fsecret"},
+                {"someclientid:p+ss%word", false, "someclientid", "p+ss%word"},
+                {"someclientid:abc%zz", false, "someclientid", "abc%zz"},
+                // Unchanged behaviour: empty client id is passed on, missing or empty secret is rejected.
+                {":someclientsecret", false, "", "someclientsecret"},
+                {"someclientid:", false, null, null},
+                {":", false, null, null},
+                {"someclientid", false, null, null},
+                {"", false, null, null},
+
+                // URL decoding enabled.
+                {"someclientid:someclientsecret", true, "someclientid", "someclientsecret"},
+                {"some%5Fclient%5Fid:some%5Fsecret", true, "some_client_id", "some_secret"},
+                {"some_client_id:some_secret", true, "some_client_id", "some_secret"},
+                {"cre%40client%2Bid%210011:p%40ss%2Bw%2Frd%3D%25%21%23%26", true, "cre@client+id!0011",
+                        "p@ss+w/rd=%!#&"},
+                // Decoding happens after the split, so an encoded colon is part of the value.
+                {"someclientid:some%3Asecret", true, "someclientid", "some:secret"},
+                {"some%3Aclientid:secret", true, "some:clientid", "secret"},
+                {"someclientid:a%3Ab:c", true, "someclientid", "a:b:c"},
+                {"someclientid:p+ss", true, "someclientid", "p ss"},
+                {"someclientid:%C3%A9t%C3%A9", true, "someclientid", "été"},
+                // Malformed escapes are rejected, not retried with the raw value.
+                {"someclientid:abc%zz", true, null, null},
+                {"someclientid:abc%", true, null, null},
+                {"some%zzclientid:secret", true, null, null},
+                // Missing or empty secret is still rejected.
+                {"someclientid:", true, null, null},
+                {"someclientid", true, null, null},
+        };
+    }
+
+    @Test(dataProvider = "basicAuthCredentialParsingData")
+    public void testExtractCredentialsFromAuthzHeader(String userPass, boolean urlDecode, String expectedClientId,
+                                                      String expectedSecret) throws Exception {
+
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(urlDecode);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
+            try {
+                String[] credentials = BasicAuthClientAuthenticator.extractCredentialsFromAuthzHeader(
+                        basicHeader(userPass), new OAuthClientAuthnContext());
+                Assert.assertNotNull(expectedClientId, "Header should have been rejected: " + userPass);
+                assertEquals(credentials.length, 2);
+                assertEquals(credentials[0], expectedClientId);
+                assertEquals(credentials[1], expectedSecret);
+            } catch (OAuthClientAuthnException e) {
+                Assert.assertNull(expectedClientId, "Header should have been accepted: " + userPass);
+                assertEquals(e.getErrorCode(), "invalid_client");
+            }
+        }
+    }
+
+    @Test
+    public void testMalformedEscapeErrorDoesNotContainCredential() throws Exception {
+
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(true);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
+            try {
+                BasicAuthClientAuthenticator.extractCredentialsFromAuthzHeader(
+                        basicHeader("someclientid:secretpart%zq"), new OAuthClientAuthnContext());
+                Assert.fail("Malformed escape should be rejected.");
+            } catch (OAuthClientAuthnException e) {
+                Assert.assertFalse(e.getMessage().contains("zq"), "Error message leaks the credential: " +
+                        e.getMessage());
+                Assert.assertFalse(e.getMessage().contains("secretpart"), "Error message leaks the credential: " +
+                        e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * With URL decoding disabled, the new parser must give the same result as the previous parser for every header
+     * the previous parser accepted, except where the header ends with a colon. It may additionally accept headers
+     * whose secret contains a colon.
+     */
+    @Test
+    public void testParsingMatchesPreviousBehaviourWhenDecodingDisabled() throws Exception {
+
+        String[] tokens = {"", "a", "_", ":", "%", "%3A", "+", " ", "é"};
+        List<String> inputs = new ArrayList<>();
+        buildInputs(tokens, "", 4, inputs);
+        int compared = 0;
+        int newlyAccepted = 0;
+        int trailingColonChanged = 0;
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(false);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
+            for (String userPass : inputs) {
+                String[] previous = parseAsBefore(userPass);
+                String[] current;
+                try {
+                    current = BasicAuthClientAuthenticator.extractCredentialsFromAuthzHeader(basicHeader(userPass),
+                            new OAuthClientAuthnContext());
+                } catch (OAuthClientAuthnException e) {
+                    current = null;
+                }
+                compared++;
+                if (previous != null && userPass.endsWith(":")) {
+                    // Documented change: trailing colons are now part of the secret.
+                    Assert.assertNotNull(current, userPass);
+                    assertEquals(current[0], previous[0], userPass);
+                    Assert.assertTrue(current[1].startsWith(previous[1]) && current[1].endsWith(":"), userPass);
+                    trailingColonChanged++;
+                } else if (previous != null) {
+                    Assert.assertNotNull(current, "Previously accepted header is now rejected: " + userPass);
+                    assertEquals(current[0], previous[0], userPass);
+                    assertEquals(current[1], previous[1], userPass);
+                } else if (current != null) {
+                    // Newly accepted headers must be the colon-in-secret case and nothing else.
+                    int firstColon = userPass.indexOf(':');
+                    Assert.assertTrue(firstColon >= 0, userPass);
+                    assertEquals(current[0], userPass.substring(0, firstColon), userPass);
+                    assertEquals(current[1], userPass.substring(firstColon + 1), userPass);
+                    Assert.assertTrue(current[1].contains(":"), "Unexpected newly accepted header: " + userPass);
+                    newlyAccepted++;
+                }
+            }
+        }
+        Assert.assertTrue(compared > 1000 && newlyAccepted > 0 && trailingColonChanged > 0,
+                "Corpus did not cover the expected cases: compared=" + compared + ", newlyAccepted=" +
+                        newlyAccepted + ", trailingColonChanged=" + trailingColonChanged);
+    }
+
+    private static void buildInputs(String[] tokens, String prefix, int depth, List<String> inputs) {
+
+        inputs.add(prefix);
+        if (depth == 0) {
+            return;
+        }
+        for (String token : tokens) {
+            if (!token.isEmpty()) {
+                buildInputs(tokens, prefix + token, depth - 1, inputs);
+            }
+        }
+    }
+
+    /**
+     * Copy of the user-pass parsing in BasicAuthClientAuthenticator before the RFC 7617 change.
+     */
+    private static String[] parseAsBefore(String userPass) {
+
+        String[] credentials = userPass.split(":");
+        return credentials.length == 2 ? credentials : null;
+    }
+
+    private static String basicHeader(String userPass) {
+
+        return "Basic " + java.util.Base64.getEncoder().encodeToString(
+                userPass.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @DataProvider(name = "authenticateClientDecodingData")
+    public Object[][] authenticateClientDecodingData() {
+
+        return new Object[][]{
+                {"some%5Fclient%5Fid:some%5Fsecret", true, "some_client_id", "some_secret"},
+                {"some%5Fclient%5Fid:some%5Fsecret", false, "some%5Fclient%5Fid", "some%5Fsecret"},
+                {"some_client_id:some:secret", false, "some_client_id", "some:secret"},
+        };
+    }
+
+    @Test(dataProvider = "authenticateClientDecodingData")
+    public void testAuthenticateClientUsesParsedCredentials(String userPass, boolean urlDecode,
+                                                            String expectedClientId, String expectedSecret)
+            throws Exception {
+
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            HttpServletRequest httpServletRequest = mock(HttpServletRequest.class);
+            when(httpServletRequest.getHeader(HTTPConstants.HEADER_AUTHORIZATION)).thenReturn(basicHeader(userPass));
+            oAuth2Util.when(OAuth2Util::isURLDecodeBasicAuthClientCredentialsEnabled).thenReturn(urlDecode);
+            oAuth2Util.when(() -> OAuth2Util.parseBasicAuthClientCredentials(anyString()))
+                    .thenCallRealMethod();
+            oAuth2Util.when(() -> OAuth2Util.authenticateClient(anyString(), anyString(), nullable(String.class)))
+                    .thenReturn(false);
+            oAuth2Util.when(() -> OAuth2Util.authenticateClient(eq(expectedClientId), eq(expectedSecret),
+                    nullable(String.class))).thenReturn(true);
+
+            OAuthClientAuthnContext context = new OAuthClientAuthnContext();
+            Assert.assertTrue(basicAuthClientAuthenticator.authenticateClient(httpServletRequest,
+                    new HashMap<String, List>(), context), "Client secret check did not receive the expected values.");
+            assertEquals(context.getClientId(), expectedClientId);
+        }
     }
 
     @Test

@@ -93,6 +93,7 @@ import org.wso2.carbon.identity.oauth2.RequestObjectException;
 import org.wso2.carbon.identity.oauth2.agent.exceptions.AgentConfigMgtException;
 import org.wso2.carbon.identity.oauth2.bean.OAuthClientAuthnContext;
 import org.wso2.carbon.identity.oauth2.bean.Scope;
+import org.wso2.carbon.identity.oauth2.client.authentication.OAuthClientAuthnException;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2ClientValidationResponseDTO;
 import org.wso2.carbon.identity.oauth2.internal.OAuth2ServiceComponentHolder;
 import org.wso2.carbon.identity.oauth2.model.CarbonOAuthAuthzRequest;
@@ -261,12 +262,14 @@ public class EndpointUtil {
                 try {
                     byte[] decodedBytes = Base64.getDecoder().decode(authHeaderComponents[1].trim());
                     String userNamePassword = new String(decodedBytes, Charsets.UTF_8);
-                    String[] credentials = userNamePassword.split(":");
-                    if (credentials.length == 2) {
+                    String[] credentials = OAuth2Util.parseBasicAuthClientCredentials(userNamePassword);
+                    if (credentials != null) {
                         return credentials;
                     }
                 } catch (IllegalArgumentException e) {
                     throw new OAuthClientException("Error decoding authorization header. " + e.getMessage());
+                } catch (OAuthClientAuthnException e) {
+                    throw new OAuthClientException(e.getMessage());
                 }
             } else {
                 errMsg = "Error decoding authorization header. Unsupported authentication type: " +
