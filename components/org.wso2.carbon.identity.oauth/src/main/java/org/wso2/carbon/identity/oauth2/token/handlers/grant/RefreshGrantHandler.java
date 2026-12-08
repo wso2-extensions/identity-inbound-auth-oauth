@@ -78,6 +78,7 @@ import org.wso2.carbon.identity.oauth2.token.bindings.TokenBinder;
 import org.wso2.carbon.identity.oauth2.token.bindings.TokenBinding;
 import org.wso2.carbon.identity.oauth2.util.JWTUtils;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
+import org.wso2.carbon.identity.oauth2.util.Oauth2ScopeUtils;
 import org.wso2.carbon.identity.oauth2.util.TokenMgtUtil;
 import org.wso2.carbon.identity.user.profile.mgt.association.federation.FederatedAssociationManager;
 import org.wso2.carbon.identity.user.profile.mgt.association.federation.exception.FederatedAssociationManagerClientException;
@@ -284,6 +285,23 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
     @Override
     public boolean validateScope(OAuthTokenReqMessageContext tokReqMsgCtx)
             throws IdentityOAuth2Exception {
+
+        /*
+          When enabled, execute the application level scope validators if the refresh token request contains the
+          scope parameter. This preserves the behaviour of earlier versions, where application level scope
+          validators could add scopes during the refresh token grant. Validators are not executed when the scope
+          parameter is omitted, as the refreshed token then keeps the originally granted scopes.
+         */
+        if (OAuthServerConfiguration.getInstance().isAppScopeValidatorsForRefreshGrantEnabled()
+                && ArrayUtils.isNotEmpty(tokReqMsgCtx.getOauth2AccessTokenReqDTO().getScope())) {
+            if (log.isDebugEnabled()) {
+                log.debug("Executing application level scope validators for the refresh token grant of client: "
+                        + tokReqMsgCtx.getOauth2AccessTokenReqDTO().getClientId());
+            }
+            if (!Oauth2ScopeUtils.validateByApplicationScopeValidator(tokReqMsgCtx, null)) {
+                return false;
+            }
+        }
 
         /*
           The requested scope MUST NOT include any scope

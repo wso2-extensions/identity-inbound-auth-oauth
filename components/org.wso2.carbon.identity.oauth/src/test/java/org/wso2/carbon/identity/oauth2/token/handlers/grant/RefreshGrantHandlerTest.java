@@ -73,6 +73,7 @@ import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
 import org.wso2.carbon.identity.oauth2.token.OauthTokenIssuer;
 import org.wso2.carbon.identity.oauth2.token.bindings.TokenBinding;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
+import org.wso2.carbon.identity.oauth2.util.Oauth2ScopeUtils;
 import org.wso2.carbon.identity.test.common.testng.utils.MockAuthenticatedUser;
 import org.wso2.carbon.identity.user.profile.mgt.association.federation.FederatedAssociationManager;
 import org.wso2.carbon.identity.user.profile.mgt.association.federation.exception.FederatedAssociationManagerClientException;
@@ -83,6 +84,8 @@ import org.wso2.carbon.utils.DiagnosticLog;
 import java.lang.reflect.Method;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -913,6 +916,72 @@ public class RefreshGrantHandlerTest {
                     .replaceAccessTokenAuthorizationDetails(anyString(), any(), any());
             assertEquals(oAuth2AccessTokenRespDTO.getAccessToken(), "token");
 
+        }
+    }
+
+    @DataProvider(name = "appScopeValidatorsForRefreshGrantDataProvider")
+    public Object[][] appScopeValidatorsForRefreshGrantDataProvider() {
+
+        String[] granted = {"openid", "profile", "role_scope"};
+        String[] requested = {"openid", "profile"};
+        return new Object[][]{
+                // config enabled, requested scopes, validator result, adds role scope, granted scopes,
+                // expected result, expected scopes, expected validator invocations.
+                // Config disabled: stock behaviour, validators are not executed.
+                {false, requested, true, true, granted, true, requested, 0},
+                // Config enabled with scope param: validators are executed and the added scope is kept.
+                {true, requested, true, true, granted, true, new String[]{"openid", "profile", "role_scope"}, 1},
+                // Config enabled without scope param: validators are not executed, granted scopes are kept.
+                {true, null, true, true, granted, true, granted, 0},
+                // Config enabled, validator rejects the request.
+                {true, requested, false, false, granted, false, null, 1},
+                // Config enabled, a scope that was never granted is still rejected.
+                {true, new String[]{"openid", "address"}, true, true, granted, false, null, 1},
+        };
+    }
+
+    @Test(dataProvider = "appScopeValidatorsForRefreshGrantDataProvider")
+    public void testValidateScopeWithAppScopeValidators(boolean configEnabled, String[] requestedScopes,
+                                                        boolean validatorResult, boolean validatorAddsScope,
+                                                        String[] grantedScopes, boolean expectedResult,
+                                                        String[] expectedScopes, int expectedValidatorCalls)
+            throws Exception {
+
+        OAuth2AccessTokenReqDTO tokenReqDTO = new OAuth2AccessTokenReqDTO();
+        tokenReqDTO.setClientId("client-id");
+        tokenReqDTO.setScope(requestedScopes);
+        OAuthTokenReqMessageContext tokReqMsgCtx = new OAuthTokenReqMessageContext(tokenReqDTO);
+        tokReqMsgCtx.setScope(grantedScopes);
+
+        try (MockedStatic<OAuthServerConfiguration> oAuthServerConfigurationMockedStatic =
+                     mockStatic(OAuthServerConfiguration.class);
+             MockedStatic<Oauth2ScopeUtils> oauth2ScopeUtilsMockedStatic = mockStatic(Oauth2ScopeUtils.class)) {
+            oAuthServerConfigurationMockedStatic.when(OAuthServerConfiguration::getInstance)
+                    .thenReturn(oAuthServerConfiguration);
+            when(oAuthServerConfiguration.isAppScopeValidatorsForRefreshGrantEnabled()).thenReturn(configEnabled);
+            oauth2ScopeUtilsMockedStatic.when(() -> Oauth2ScopeUtils.validateByApplicationScopeValidator(
+                    any(OAuthTokenReqMessageContext.class), any())).thenAnswer(invocation -> {
+                if (validatorAddsScope) {
+                    // Mimic a custom validator that adds a role based scope to the request.
+                    OAuthTokenReqMessageContext ctx = invocation.getArgument(0);
+                    String[] scopes = ctx.getOauth2AccessTokenReqDTO().getScope();
+                    String[] withRoleScope = Arrays.copyOf(scopes, scopes.length + 1);
+                    withRoleScope[scopes.length] = "role_scope";
+                    ctx.getOauth2AccessTokenReqDTO().setScope(withRoleScope);
+                }
+                return validatorResult;
+            });
+
+            RefreshGrantHandler refreshGrantHandler = new RefreshGrantHandler();
+            boolean result = refreshGrantHandler.validateScope(tokReqMsgCtx);
+
+            assertEquals(result, expectedResult);
+            if (expectedResult) {
+                assertEquals(new HashSet<>(Arrays.asList(tokReqMsgCtx.getScope())),
+                        new HashSet<>(Arrays.asList(expectedScopes)));
+            }
+            oauth2ScopeUtilsMockedStatic.verify(() -> Oauth2ScopeUtils.validateByApplicationScopeValidator(
+                    any(OAuthTokenReqMessageContext.class), any()), times(expectedValidatorCalls));
         }
     }
 }

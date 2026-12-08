@@ -189,6 +189,7 @@ public class OAuthServerConfiguration {
     private boolean isKeepRevokedTokenEnabled = true;
     private boolean isExtendRenewedTokenExpiryTimeEnabled = true;
     private boolean isValidateAuthenticatedUserForRefreshGrantEnabled = false;
+    private boolean isAppScopeValidatorsForRefreshGrantEnabled = false;
     private boolean assertionsUserNameEnabled = false;
     private boolean accessTokenPartitioningEnabled = false;
     private boolean redirectToRequestedRedirectUriEnabled = true;
@@ -1314,6 +1315,17 @@ public class OAuthServerConfiguration {
     public boolean isValidateAuthenticatedUserForRefreshGrantEnabled() {
 
         return isValidateAuthenticatedUserForRefreshGrantEnabled;
+    }
+
+    /**
+     * Check if the application level scope validators should be executed for the refresh token grant
+     * when the refresh token request contains the scope parameter.
+     *
+     * @return Returns true if the config is enabled.
+     */
+    public boolean isAppScopeValidatorsForRefreshGrantEnabled() {
+
+        return isAppScopeValidatorsForRefreshGrantEnabled;
     }
 
     public Map<String, OauthTokenIssuer> getOauthTokenIssuerMap() {
@@ -2898,6 +2910,17 @@ public class OAuthServerConfiguration {
         if (log.isDebugEnabled()) {
             log.debug("ValidateAuthenticatedUserForRefreshGrant was set to : " +
                     isValidateAuthenticatedUserForRefreshGrantEnabled);
+        }
+
+        OMElement appScopeValidatorsForRefreshGrantElem = oauthConfigElem.getFirstChildWithName(
+                getQNameWithIdentityNS(ConfigElements.EXECUTE_APP_SCOPE_VALIDATORS_FOR_REFRESH_GRANT));
+        if (appScopeValidatorsForRefreshGrantElem != null) {
+            isAppScopeValidatorsForRefreshGrantEnabled =
+                    Boolean.parseBoolean(appScopeValidatorsForRefreshGrantElem.getText());
+        }
+        if (log.isDebugEnabled()) {
+            log.debug("ExecuteAppScopeValidatorsForRefreshGrant was set to : " +
+                    isAppScopeValidatorsForRefreshGrantEnabled);
         }
     }
 
@@ -4866,6 +4889,8 @@ public class OAuthServerConfiguration {
         // Enable/Disable Authenticated user validation on refresh_token grant request.
         private static final String VALIDATE_AUTHENTICATED_USER_FOR_REFRESH_GRANT =
                 "ValidateAuthenticatedUserForRefreshGrant";
+        private static final String EXECUTE_APP_SCOPE_VALIDATORS_FOR_REFRESH_GRANT =
+                "ExecuteAppScopeValidatorsForRefreshGrant";
         // Enable/Disable extend the lifetime of the new refresh token
         private static final String EXTEND_RENEWED_REFRESH_TOKEN_EXPIRY_TIME = "ExtendRenewedRefreshTokenExpiryTime";
         // Token persistence config
