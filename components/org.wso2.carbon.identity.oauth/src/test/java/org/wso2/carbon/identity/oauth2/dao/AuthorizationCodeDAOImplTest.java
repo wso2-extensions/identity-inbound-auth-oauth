@@ -28,6 +28,7 @@ import org.testng.annotations.BeforeClass;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 import org.wso2.carbon.identity.application.authentication.framework.model.AuthenticatedUser;
+import org.wso2.carbon.identity.application.common.model.LocalAndOutboundAuthenticationConfig;
 import org.wso2.carbon.identity.application.common.model.ServiceProvider;
 import org.wso2.carbon.identity.application.mgt.ApplicationManagementService;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
@@ -113,6 +114,9 @@ public class AuthorizationCodeDAOImplTest extends PowerMockIdentityBaseTest {
     private static final String USER_NAME = "user1";
     private static final String CALLBACK = "http://localhost:8080/redirect";
     private static final String DB_NAME = "testAuthzCODEDB";
+    private static final String SUBJECT_TENANT_DOMAIN = "super.wso2";
+    private static final String SUBJECT_USER_NAME = "randomUser";
+    private static final String DECORATED_SUBJECT = SUBJECT_USER_NAME + "@" + SUBJECT_TENANT_DOMAIN;
 
     @BeforeClass
     public void initTest() throws Exception {
@@ -464,6 +468,112 @@ public class AuthorizationCodeDAOImplTest extends PowerMockIdentityBaseTest {
 
         Assert.assertTrue((authorizationCodeDAO.getAuthorizationCodesDataByUser(authenticatedUser).size() > 0));
         Assert.assertTrue(authorizationCodeDAO.getAuthorizationCodesByUser(dummyAuthenticatedUser).isEmpty());
+    }
+
+    /**
+     * The subject identifier persisted against an authorization code is already final. The authentication flow
+     * applied the service provider's subject configuration to it once, before it was stored. Rebuilding the
+     * authenticated user on a cache miss must copy that value, not decorate it a second time.
+     */
+    @Test
+    public void testValidateAuthorizationCodeKeepsPersistedSubjectIdentifier() throws Exception {
+
+        String consumerKey = UUID.randomUUID().toString();
+        String authzCode = UUID.randomUUID().toString();
+
+        AuthenticatedUser codeOwner = buildLocalUser();
+        codeOwner.setAuthenticatedSubjectIdentifier(DECORATED_SUBJECT);
+        AuthzCodeDO authzCodeDO = persistAuthorizationCodeOf(codeOwner, consumerKey,
+                UUID.randomUUID().toString(), authzCode);
+
+        AuthenticatedUser rebuiltUser = buildLocalUser();
+        mockSubjectIdentifierResolution(rebuiltUser, false, true);
+
+        AuthorizationCodeValidationResult result = authorizationCodeDAO.validateAuthorizationCode(
+                authzCodeDO.getConsumerKey(), authzCodeDO.getAuthorizationCode());
+
+        Assert.assertNotNull(result);
+        Assert.assertEquals(result.getAuthzCodeDO().getAuthorizedUser().getAuthenticatedSubjectIdentifier(),
+                DECORATED_SUBJECT, "The persisted subject identifier should be returned unchanged. Applying the "
+                        + "service provider configuration again appends the tenant domain a second time.");
+    }
+
+    /**
+     * When nothing was persisted there is no final value to preserve, so the service provider configuration must
+     * still be applied to derive one.
+     */
+    @Test
+    public void testValidateAuthorizationCodeDerivesSubjectIdentifierWhenNonePersisted() throws Exception {
+
+        String consumerKey = UUID.randomUUID().toString();
+        String authzCode = UUID.randomUUID().toString();
+
+        AuthenticatedUser codeOwner = buildLocalUser();
+        AuthzCodeDO authzCodeDO = persistAuthorizationCodeOf(codeOwner, consumerKey,
+                UUID.randomUUID().toString(), authzCode);
+
+        AuthenticatedUser rebuiltUser = buildLocalUser();
+        mockSubjectIdentifierResolution(rebuiltUser, true, true);
+        mockStatic(IdentityUtil.class);
+        when(IdentityUtil.addDomainToName(SUBJECT_USER_NAME, UserCoreConstants.PRIMARY_DEFAULT_DOMAIN_NAME))
+                .thenReturn(SUBJECT_USER_NAME);
+
+        AuthorizationCodeValidationResult result = authorizationCodeDAO.validateAuthorizationCode(
+                authzCodeDO.getConsumerKey(), authzCodeDO.getAuthorizationCode());
+
+        Assert.assertNotNull(result);
+        Assert.assertEquals(result.getAuthzCodeDO().getAuthorizedUser().getAuthenticatedSubjectIdentifier(),
+                DECORATED_SUBJECT, "With no persisted subject identifier the service provider configuration "
+                        + "should still derive one from the user name.");
+    }
+
+    private AuthenticatedUser buildLocalUser() {
+
+        AuthenticatedUser user = new AuthenticatedUser();
+        user.setTenantDomain(SUBJECT_TENANT_DOMAIN);
+        user.setUserName(SUBJECT_USER_NAME);
+        user.setUserStoreDomain(UserCoreConstants.PRIMARY_DEFAULT_DOMAIN_NAME);
+        return user;
+    }
+
+    private AuthzCodeDO persistAuthorizationCodeOf(AuthenticatedUser codeOwner, String consumerKey,
+                                                   String authzCodeId, String authzCode) throws Exception {
+
+        createApplication(consumerKey, UUID.randomUUID().toString(), DEFAULT_TENANT_ID);
+        AuthzCodeDO authzCodeDO = new AuthzCodeDO(codeOwner, scopes, new Timestamp(System.currentTimeMillis()),
+                3600000L, CALLBACK, consumerKey, authzCode, authzCodeId,
+                OAuthConstants.AuthorizationCodeState.ACTIVE, null, null);
+        mockStatic(OAuth2Util.class);
+        when(OAuth2Util.getTenantId(anyString())).thenReturn(DEFAULT_TENANT_ID);
+        when(OAuth2Util.getUserStoreDomain(any())).thenReturn(UserCoreConstants.PRIMARY_DEFAULT_DOMAIN_NAME);
+        when(OAuth2Util.getAuthenticatedIDP(any())).thenReturn("LOCAL");
+        when(OAuth2Util.isAuthCodePersistenceEnabled()).thenReturn(true);
+        mockStatic(IdentityTenantUtil.class);
+        mockStatic(IdentityCoreServiceDataHolder.class);
+        when(IdentityTenantUtil.getTenantId(anyString())).thenReturn(DEFAULT_TENANT_ID);
+        when(IdentityCoreServiceDataHolder.getInstance()).thenReturn(mockedIdentityCoreServiceDataHolder);
+        when(mockedIdentityCoreServiceDataHolder.getRealmService()).thenReturn(mockedRealmService);
+        when(mockedRealmService.getTenantUserRealm(anyInt())).thenReturn(mockedTenantUserRealm);
+        when(mockedTenantUserRealm.getUserStoreManager()).thenReturn(mockedUserStoreManager);
+        authorizationCodeDAO.insertAuthorizationCode(authzCode, consumerKey, CALLBACK, authzCodeDO);
+        return authzCodeDO;
+    }
+
+    private void mockSubjectIdentifierResolution(AuthenticatedUser rebuiltUser, boolean useUserstoreDomain,
+                                                 boolean useTenantDomain) throws Exception {
+
+        LocalAndOutboundAuthenticationConfig authenticationConfig = new LocalAndOutboundAuthenticationConfig();
+        authenticationConfig.setUseUserstoreDomainInLocalSubjectIdentifier(useUserstoreDomain);
+        authenticationConfig.setUseTenantDomainInLocalSubjectIdentifier(useTenantDomain);
+
+        OAuth2ServiceComponentHolder.setIDPIdColumnEnabled(false);
+        OAuth2ServiceComponentHolder.setApplicationMgtService(mockedApplicationManagementService);
+        when(mockedApplicationManagementService.getServiceProviderByClientId(anyString(), any(), anyString()))
+                .thenReturn(mockedServiceProvider);
+        when(mockedServiceProvider.getLocalAndOutBoundAuthenticationConfig()).thenReturn(authenticationConfig);
+        when(OAuth2Util.getTenantDomain(DEFAULT_TENANT_ID)).thenReturn(SUBJECT_TENANT_DOMAIN);
+        when(OAuth2Util.createAuthenticatedUser(anyString(), anyString(), anyString(), isNull()))
+                .thenReturn(rebuiltUser);
     }
 
     private void createApplication(String consumerKey, String consumerSecret, int tenantId) throws Exception {
