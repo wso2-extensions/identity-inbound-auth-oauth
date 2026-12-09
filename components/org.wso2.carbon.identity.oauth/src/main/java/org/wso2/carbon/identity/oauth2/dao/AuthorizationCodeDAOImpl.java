@@ -254,7 +254,12 @@ public class AuthorizationCodeDAOImpl extends AbstractOAuthDAO implements Author
                     throw new IdentityOAuth2Exception("Error occurred while retrieving OAuth2 application data " +
                             "for client id " + consumerKey, e);
                 }
-                user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                if (StringUtils.isNotBlank(subjectIdentifier)) {
+                    // The persisted subject identifier is already final. Do not decorate it again.
+                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier);
+                } else {
+                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                }
 
                 String tokenId = resultSet.getString(9);
                 String tokenBindingReference = NONE;

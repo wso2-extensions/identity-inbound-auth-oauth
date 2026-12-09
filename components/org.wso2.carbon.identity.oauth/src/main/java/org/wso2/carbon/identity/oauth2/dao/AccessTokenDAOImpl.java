@@ -826,7 +826,12 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
                     throw new IdentityOAuth2Exception("Error occurred while retrieving OAuth2 application data for " +
                             "client id " + consumerKey, e);
                 }
-                user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                if (StringUtils.isNotBlank(subjectIdentifier)) {
+                    // The persisted subject identifier is already final. Do not decorate it again.
+                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier);
+                } else {
+                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                }
                 accessTokenDO = new AccessTokenDO(consumerKey, user, OAuth2Util.buildScopeArray(scope),
                         new Timestamp(issuedTime), new Timestamp(refreshTokenIssuedTime),
                         validityPeriodInMillis, refreshTokenValidityPeriodInMillis, userType);
@@ -937,7 +942,12 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
                         throw new IdentityOAuth2Exception("Error occurred while retrieving OAuth2 application data " +
                                 "for client id " + consumerKey, e);
                     }
-                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                    if (StringUtils.isNotBlank(subjectIdentifier)) {
+                        // The persisted subject identifier is already final. Do not decorate it again.
+                        user.setAuthenticatedSubjectIdentifier(subjectIdentifier);
+                    } else {
+                        user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                    }
                     AccessTokenDO dataDO = new AccessTokenDO(consumerKey, user, scope, issuedTime,
                             refreshTokenIssuedTime, validityPeriodInMillis,
                             refreshTokenValidityPeriodMillis, tokenType);
@@ -1061,7 +1071,12 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
                                 "for client id " + consumerKey, e);
                     }
 
-                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                    if (StringUtils.isNotBlank(subjectIdentifier)) {
+                        // The persisted subject identifier is already final. Do not decorate it again.
+                        user.setAuthenticatedSubjectIdentifier(subjectIdentifier);
+                    } else {
+                        user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                    }
 
                     dataDO = new AccessTokenDO(consumerKey, user, scope, issuedTime, refreshTokenIssuedTime,
                             validityPeriodInMillis, refreshTokenValidityPeriodMillis, tokenType);
@@ -2688,7 +2703,12 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
                         throw new IdentityOAuth2Exception("Error occurred while retrieving OAuth2 application data " +
                                 "for client id " + consumerKey, e);
                     }
-                    user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                    if (StringUtils.isNotBlank(subjectIdentifier)) {
+                        // The persisted subject identifier is already final. Do not decorate it again.
+                        user.setAuthenticatedSubjectIdentifier(subjectIdentifier);
+                    } else {
+                        user.setAuthenticatedSubjectIdentifier(subjectIdentifier, serviceProvider);
+                    }
                     AccessTokenDO accessTokenDO = new AccessTokenDO(consumerKey, user, OAuth2Util.buildScopeArray
                             (scope), new Timestamp(issuedTime), new Timestamp(refreshTokenIssuedTime)
                             , validityPeriodInMillis, refreshTokenValidityPeriodInMillis, userType);
