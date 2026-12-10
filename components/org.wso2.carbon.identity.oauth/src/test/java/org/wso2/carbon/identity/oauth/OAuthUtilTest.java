@@ -119,6 +119,7 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
+import static org.wso2.carbon.identity.application.authentication.framework.util.FrameworkConstants.CURRENT_TOKEN_IDENTIFIER;
 import static org.wso2.carbon.identity.oauth2.TestConstants.CARBON_TENANT_DOMAIN;
 import static org.wso2.carbon.identity.oauth2.TestConstants.LOCAL_IDP;
 import static org.wso2.carbon.identity.oauth2.TestConstants.MANAGED_ORG_CLAIM_URI;
@@ -401,8 +402,14 @@ public class OAuthUtilTest {
         }
     }
 
-    @Test
-    public void testRevokeTokensRevokesLatestTokenOfEachUserType() throws Exception {
+    @DataProvider(name = "tokenPreservationProvider")
+    public Object[][] tokenPreservationProvider() {
+
+        return new Object[][]{{false}, {true}};
+    }
+
+    @Test(dataProvider = "tokenPreservationProvider")
+    public void testRevokeTokensRevokesLatestTokenOfEachUserType(boolean preserveCurrentToken) throws Exception {
 
         String username = "testUser";
         String roleId = "testRoleId";
@@ -451,6 +458,9 @@ public class OAuthUtilTest {
                 OAuthConstants.UserType.APPLICATION);
         AccessTokenDO applicationUserToken = buildAccessTokenDO("applicationUserToken", clientId,
                 authenticatedUser, OAuthConstants.UserType.APPLICATION_USER);
+        // An older token of the APPLICATION_USER user type, which is not preserved on password update.
+        AccessTokenDO olderApplicationUserToken = buildAccessTokenDO("olderApplicationUserToken", clientId,
+                authenticatedUser, OAuthConstants.UserType.APPLICATION_USER);
 
         OAuthTokenPersistenceFactory mockOAuthTokenPersistenceFactory = mock(OAuthTokenPersistenceFactory.class);
         when(OAuthTokenPersistenceFactory.getInstance()).thenReturn(mockOAuthTokenPersistenceFactory);
@@ -458,7 +468,8 @@ public class OAuthUtilTest {
         when(mockOAuthTokenPersistenceFactory.getAccessTokenDAOImpl(anyString())).thenReturn(mockAccessTokenDAO);
         when(mockAccessTokenDAO.getAccessTokens(anyString(), anyString(), any(AuthenticatedUser.class),
                 nullable(String.class), anyBoolean()))
-                .thenReturn(new HashSet<>(Arrays.asList(applicationToken, applicationUserToken)));
+                .thenReturn(new HashSet<>(Arrays.asList(applicationToken, applicationUserToken,
+                        olderApplicationUserToken)));
         when(mockAccessTokenDAO.getLatestAccessToken(eq(clientId), anyString(), any(AuthenticatedUser.class),
                 nullable(String.class), eq("default"), eq(OAuthConstants.TokenBindings.NONE), eq(true),
                 eq(OAuthConstants.UserType.APPLICATION))).thenReturn(applicationToken);
@@ -471,7 +482,12 @@ public class OAuthUtilTest {
         when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
                 any(), any())).thenReturn("someCacheKey");
         idpManagementUtil.when(() -> IdPManagementUtil.getPreserveCurrentSessionAtPasswordUpdate(anyString()))
-                .thenReturn(false);
+                .thenReturn(preserveCurrentToken);
+        if (preserveCurrentToken) {
+            // The latest APPLICATION_USER token is the current token, which is preserved on password update.
+            IdentityUtil.threadLocalProperties.get().put(CURRENT_TOKEN_IDENTIFIER,
+                    applicationUserToken.getTokenId());
+        }
 
         try (MockedStatic<AccessTokenEventUtil> mockedEventUtil = mockStatic(AccessTokenEventUtil.class)) {
             mockedEventUtil
@@ -481,8 +497,10 @@ public class OAuthUtilTest {
             assertTrue(OAuthUtil.revokeTokens(username, userStoreManager, roleId), "Token revocation failed.");
             verify(mockAccessTokenDAO, times(1)).revokeAccessTokens(
                     eq(new String[]{applicationToken.getAccessToken()}), anyBoolean());
-            verify(mockAccessTokenDAO, times(1)).revokeAccessTokens(
+            verify(mockAccessTokenDAO, times(preserveCurrentToken ? 0 : 1)).revokeAccessTokens(
                     eq(new String[]{applicationUserToken.getAccessToken()}), anyBoolean());
+        } finally {
+            IdentityUtil.threadLocalProperties.get().remove(CURRENT_TOKEN_IDENTIFIER);
         }
     }
 

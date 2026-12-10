@@ -1069,7 +1069,10 @@ public final class OAuthUtil {
                     if (LOG.isDebugEnabled()) {
                         LOG.debug("Revoke latest tokens with scopes for the clientId: " + clientId);
                     }
-                    revokeLatestTokensWithScopes(scopeUserTypes, clientId, appTenantDomain, authenticatedUser);
+                    // The latest token of a user type can be the current token that is preserved on password update.
+                    String preservedTokenId = isTokenPreservingAtPasswordUpdateEnabled ? currentTokenReference : null;
+                    revokeLatestTokensWithScopes(scopeUserTypes, clientId, appTenantDomain, authenticatedUser,
+                            preservedTokenId);
                 } else {
                     // If the hashed token is enabled, there can be multiple active tokens with a user with same scope.
                     // Also, if token binding is enabled, there can be multiple active tokens for the same user, scope
@@ -1370,10 +1373,13 @@ public final class OAuthUtil {
      * @param clientId          Client id.
      * @param appTenantDomain   Tenant domain of the application.
      * @param authenticatedUser User of the tokens.
+     * @param preservedTokenId  Id of the token that should not be revoked, as it is preserved on password update.
+     *                          Null if no token is preserved.
      * @throws UserStoreException If an error occurs while revoking the tokens.
      */
     private static void revokeLatestTokensWithScopes(Map<String, Set<String>> scopeUserTypes, String clientId,
-                                                     String appTenantDomain, AuthenticatedUser authenticatedUser)
+                                                     String appTenantDomain, AuthenticatedUser authenticatedUser,
+                                                     String preservedTokenId)
             throws UserStoreException {
 
         // A DAO that does not filter by user type returns the same token for every user type. Track the revoked
@@ -1398,6 +1404,13 @@ public final class OAuthUtil {
                             + userType;
                     LOG.error(errorMsg, e);
                     throw new UserStoreException(e);
+                }
+                if (scopedToken != null && StringUtils.isNotEmpty(preservedTokenId) &&
+                        preservedTokenId.equals(scopedToken.getTokenId())) {
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("Skipping the revocation of the current token preserved on password update.");
+                    }
+                    continue;
                 }
                 if (scopedToken != null && revokedTokens.add(scopedToken.getAccessToken())) {
                     try {
