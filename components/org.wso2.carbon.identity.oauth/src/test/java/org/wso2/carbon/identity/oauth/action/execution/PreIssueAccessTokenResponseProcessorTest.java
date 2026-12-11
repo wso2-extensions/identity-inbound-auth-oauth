@@ -25,9 +25,11 @@ import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
+import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionResponseContractException;
 import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionResponseProcessorException;
 import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionResponseContext;
 import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionStatus;
+import org.wso2.carbon.identity.action.execution.api.model.ActionInvocationFailureResponse;
 import org.wso2.carbon.identity.action.execution.api.model.ActionInvocationResponse;
 import org.wso2.carbon.identity.action.execution.api.model.ActionInvocationSuccessResponse;
 import org.wso2.carbon.identity.action.execution.api.model.FlowContext;
@@ -114,6 +116,20 @@ public class PreIssueAccessTokenResponseProcessorTest {
                 CollectionUtils.containsAny(Arrays.asList(updatedAuthTokenReqMessageContext.getScope()), customScopes));
         assertEquals(updatedAuthTokenReqMessageContext.getScope(), ORIGINAL_SCOPES);
         assertNull(updatedAuthTokenReqMessageContext.getAdditionalAccessTokenClaims().get("scope"));
+    }
+
+    @Test(expectedExceptions = ActionExecutionResponseContractException.class,
+            expectedExceptionsMessageRegExp = "FAILED status should not be used to process server errors.")
+    public void testProcessFailureResponseWithServerErrorViolatesContract()
+            throws ActionExecutionResponseProcessorException {
+
+        ActionInvocationFailureResponse failureResponse = new ActionInvocationFailureResponse.Builder()
+                .actionStatus(ActionInvocationResponse.Status.FAILED)
+                .failureReason("server_error")
+                .failureDescription("Internal server error occurred")
+                .build();
+        new PreIssueAccessTokenResponseProcessor().processFailureResponse(FlowContext.create(),
+                ActionExecutionResponseContext.create(null, failureResponse));
     }
 
     private PerformableOperation createPerformableOperation(Operation op, String path, Object value) {
