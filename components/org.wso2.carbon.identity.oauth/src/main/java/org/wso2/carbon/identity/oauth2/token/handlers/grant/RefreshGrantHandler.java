@@ -287,13 +287,11 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
             throws IdentityOAuth2Exception {
 
         /*
-          When enabled, execute the application level scope validators if the refresh token request contains the
-          scope parameter. This preserves the behaviour of earlier versions, where application level scope
-          validators could add scopes during the refresh token grant. Validators are not executed when the scope
-          parameter is omitted, as the refreshed token then keeps the originally granted scopes.
+          When enabled, execute the application level scope validators for the refresh token grant, as earlier
+          versions did. Application level scope validators can then add, remove or reject scopes during the refresh
+          token grant.
          */
-        if (OAuthServerConfiguration.getInstance().isAppScopeValidatorsForRefreshGrantEnabled()
-                && ArrayUtils.isNotEmpty(tokReqMsgCtx.getOauth2AccessTokenReqDTO().getScope())) {
+        if (OAuthServerConfiguration.getInstance().isAppScopeValidatorsForRefreshGrantEnabled()) {
             if (log.isDebugEnabled()) {
                 log.debug("Executing application level scope validators for the refresh token grant of client: "
                         + tokReqMsgCtx.getOauth2AccessTokenReqDTO().getClientId());

@@ -931,8 +931,10 @@ public class RefreshGrantHandlerTest {
                 {false, requested, true, true, granted, true, requested, 0},
                 // Config enabled with scope param: validators are executed and the added scope is kept.
                 {true, requested, true, true, granted, true, new String[]{"openid", "profile", "role_scope"}, 1},
-                // Config enabled without scope param: validators are not executed, granted scopes are kept.
-                {true, null, true, true, granted, true, granted, 0},
+                // Config enabled without scope param: validators are executed and the granted scopes are kept.
+                {true, null, true, false, granted, true, granted, 1},
+                // Config enabled without scope param, validator rejects the request.
+                {true, null, false, false, granted, false, null, 1},
                 // Config enabled, validator rejects the request.
                 {true, requested, false, false, granted, false, null, 1},
                 // Config enabled, a scope that was never granted is still rejected.
