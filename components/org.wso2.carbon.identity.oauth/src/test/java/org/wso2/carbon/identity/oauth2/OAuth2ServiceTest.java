@@ -36,6 +36,7 @@ import org.wso2.carbon.identity.application.authentication.framework.model.Authe
 import org.wso2.carbon.identity.application.authentication.framework.util.FrameworkUtils;
 import org.wso2.carbon.identity.application.common.model.User;
 import org.wso2.carbon.identity.base.IdentityException;
+import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
@@ -618,26 +619,25 @@ public class OAuth2ServiceTest {
     }
 
     @Test(dataProvider = "TenantActionEndpointFailureDataProvider")
-    public void testIsTenantActionEndpointFailure(boolean isSaaSDeployment, Exception exception, boolean expected)
+    public void testIsTenantActionEndpointFailure(boolean isTenantOwned, Exception exception, boolean expected)
             throws Exception {
 
-        try (MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class)) {
-            identityUtil.when(IdentityUtil::isSaaSDeployment).thenReturn(isSaaSDeployment);
-            Method method = OAuth2Service.class.getDeclaredMethod("isTenantActionEndpointFailure", Throwable.class);
-            method.setAccessible(true);
-            assertEquals(method.invoke(null, exception), expected);
-        }
+        loggerUtils.when(() -> LoggerUtils.isTenantOwnedFailure(LogConstants.TenantOwnedFailure.ACTION_ENDPOINT))
+                .thenReturn(isTenantOwned);
+        Method method = OAuth2Service.class.getDeclaredMethod("isTenantActionEndpointFailure", Throwable.class);
+        method.setAccessible(true);
+        assertEquals(method.invoke(null, exception), expected);
     }
 
     @Test
-    public void testIssueAccessTokenWithTenantActionEndpointFailureInSaaSDeployment() throws IdentityException {
+    public void testIssueAccessTokenWithTenantOwnedActionEndpointFailure() throws IdentityException {
 
         try (MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class);
-             MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class);
              MockedStatic<AccessTokenIssuer> accessTokenIssuer = mockStatic(AccessTokenIssuer.class)) {
             identityTenantUtil.when(() -> IdentityTenantUtil.getTenantId(anyString())).thenReturn(-1234);
             identityTenantUtil.when(() -> IdentityTenantUtil.getTenantDomain(-1234)).thenReturn("carbon.super");
-            identityUtil.when(IdentityUtil::isSaaSDeployment).thenReturn(true);
+            loggerUtils.when(() -> LoggerUtils.isTenantOwnedFailure(LogConstants.TenantOwnedFailure.ACTION_ENDPOINT))
+                    .thenReturn(true);
             AccessTokenIssuer mockAccessTokenIssuer = mock(AccessTokenIssuer.class);
             accessTokenIssuer.when(AccessTokenIssuer::getInstance).thenReturn(mockAccessTokenIssuer);
             when(mockAccessTokenIssuer.issue(any(OAuth2AccessTokenReqDTO.class))).thenThrow(

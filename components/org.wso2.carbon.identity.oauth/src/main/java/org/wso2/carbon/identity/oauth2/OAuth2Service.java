@@ -31,7 +31,6 @@ import org.wso2.carbon.identity.base.IdentityException;
 import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
-import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.OAuthUtil;
 import org.wso2.carbon.identity.oauth.common.GrantType;
 import org.wso2.carbon.identity.oauth.common.OAuth2ErrorCodes;
@@ -1201,9 +1200,9 @@ public class OAuth2Service extends AbstractAdmin {
     }
 
     /**
-     * Log an unexpected error of an OAuth2 request. In a SaaS deployment, a failure of an action endpoint configured
-     * by the tenant is not a server fault: the action execution framework reports it to the tenant through diagnostic
-     * logs, so it is logged at debug level instead of as a server error.
+     * Log an unexpected error of an OAuth2 request. A failure of an action endpoint configured by the tenant is not a
+     * server fault: the action execution framework reports it to the tenant through diagnostic logs. When action
+     * endpoint failures are configured as tenant owned, it is logged at debug level instead of as a server error.
      *
      * @param message Log message.
      * @param e       Error.
@@ -1221,7 +1220,7 @@ public class OAuth2Service extends AbstractAdmin {
 
     private static boolean isTenantActionEndpointFailure(Throwable e) {
 
-        return IdentityUtil.isSaaSDeployment()
+        return LoggerUtils.isTenantOwnedFailure(LogConstants.TenantOwnedFailure.ACTION_ENDPOINT)
                 && ExceptionUtils.indexOfType(e, ActionExecutionEndpointException.class) != -1;
     }
 }
