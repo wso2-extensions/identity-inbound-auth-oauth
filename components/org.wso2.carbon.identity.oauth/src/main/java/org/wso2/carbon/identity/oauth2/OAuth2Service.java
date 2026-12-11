@@ -19,11 +19,13 @@
 package org.wso2.carbon.identity.oauth2;
 
 import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang.exception.ExceptionUtils;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.owasp.encoder.Encode;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.core.AbstractAdmin;
+import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionEndpointException;
 import org.wso2.carbon.identity.application.authentication.framework.exception.UserIdNotFoundException;
 import org.wso2.carbon.identity.base.IdentityException;
 import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
@@ -131,8 +133,8 @@ public class OAuth2Service extends AbstractAdmin {
                     .resultStatus(DiagnosticLog.ResultStatus.FAILED)
                     .logDetailLevel(DiagnosticLog.LogDetailLevel.APPLICATION);
             LoggerUtils.triggerDiagnosticLogEvent(diagnosticLogBuilder);
-            log.error("Error occurred when processing the authorization request. Returning an error back to client.",
-                    e);
+            logServerError("Error occurred when processing the authorization request. Returning an error back to " +
+                    "client.", e);
             OAuth2AuthorizeRespDTO authorizeRespDTO = new OAuth2AuthorizeRespDTO();
             authorizeRespDTO.setErrorCode(OAuth2ErrorCodes.SERVER_ERROR);
             authorizeRespDTO.setErrorMsg("Error occurred when processing the authorization " +
@@ -171,8 +173,8 @@ public class OAuth2Service extends AbstractAdmin {
                     .resultMessage("Error occurred when processing the authorization request.")
                     .resultStatus(DiagnosticLog.ResultStatus.FAILED)
                     .logDetailLevel(DiagnosticLog.LogDetailLevel.APPLICATION));
-            log.error("Error occurred when processing the authorization request. Returning an error back to client.",
-                    e);
+            logServerError("Error occurred when processing the authorization request. Returning an error back to " +
+                    "client.", e);
             OAuth2AuthorizeRespDTO authorizeRespDTO = new OAuth2AuthorizeRespDTO();
             authorizeRespDTO.setErrorCode(OAuth2ErrorCodes.SERVER_ERROR);
             authorizeRespDTO.setErrorMsg("Error occurred when processing the authorization " +
@@ -476,7 +478,7 @@ public class OAuth2Service extends AbstractAdmin {
             handleErrorMessage(tokenRespDTO, e.getMessage());
             return tokenRespDTO;
         } catch (Exception e) { // in case of an error, consider it as a system error
-            log.error("Error occurred while issuing the access token for Client ID : " +
+            logServerError("Error occurred while issuing the access token for Client ID : " +
                     tokenReqDTO.getClientId() + ", User ID " + (LoggerUtils.isLogMaskingEnable ?
                             LoggerUtils.getMaskedContent(tokenReqDTO.getResourceOwnerUsername()) :
                             tokenReqDTO.getResourceOwnerUsername()) +
@@ -1196,5 +1198,29 @@ public class OAuth2Service extends AbstractAdmin {
         }
         return validator;
     }
-}
 
+    /**
+     * Log an unexpected error of an OAuth2 request. A failure of an action endpoint configured by the tenant is not a
+     * server fault: the action execution framework reports it to the tenant through diagnostic logs. When action
+     * endpoint failures are configured as tenant owned, it is logged at debug level instead of as a server error.
+     *
+     * @param message Log message.
+     * @param e       Error.
+     */
+    private void logServerError(String message, Exception e) {
+
+        if (isTenantActionEndpointFailure(e)) {
+            if (log.isDebugEnabled()) {
+                log.debug(message, e);
+            }
+            return;
+        }
+        log.error(message, e);
+    }
+
+    private static boolean isTenantActionEndpointFailure(Throwable e) {
+
+        return LoggerUtils.isTenantOwnedFailure(LogConstants.TenantOwnedFailure.ACTION_ENDPOINT)
+                && ExceptionUtils.indexOfType(e, ActionExecutionEndpointException.class) != -1;
+    }
+}

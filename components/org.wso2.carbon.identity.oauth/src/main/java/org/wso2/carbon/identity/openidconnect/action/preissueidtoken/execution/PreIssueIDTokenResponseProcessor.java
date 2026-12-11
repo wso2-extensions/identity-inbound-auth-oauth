@@ -25,6 +25,7 @@ import org.apache.commons.httpclient.HttpStatus;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.wso2.carbon.identity.action.execution.api.constant.ActionExecutionLogConstants;
+import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionResponseContractException;
 import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionResponseProcessorException;
 import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionResponseContext;
 import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionStatus;
@@ -200,7 +201,8 @@ public class PreIssueIDTokenResponseProcessor implements ActionExecutionResponse
                         .build();
                 LoggerUtils.triggerDiagnosticLogEvent(diagLogBuilder);
             }
-            throw new ActionExecutionResponseProcessorException("FAILED status should not be used to process" +
+            // The endpoint answered outside the action contract.
+            throw new ActionExecutionResponseContractException("FAILED status should not be used to process" +
                     " server errors.");
         }
     }

@@ -25,6 +25,7 @@ import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
+import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionResponseContractException;
 import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionResponseProcessorException;
 import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionResponseContext;
 import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionStatus;
@@ -425,7 +426,7 @@ public class PreIssueIDTokenResponseProcessorTest {
         assertEquals(failure.getFailureDescription(), failureDescription);
     }
 
-    @Test(expectedExceptions = ActionExecutionResponseProcessorException.class,
+    @Test(expectedExceptions = ActionExecutionResponseContractException.class,
             expectedExceptionsMessageRegExp = "FAILED status should not be used to process server errors.")
     public void testProcessFailureResponse_InvalidErrorCode() throws ActionExecutionResponseProcessorException {
 
@@ -1157,7 +1158,7 @@ public class PreIssueIDTokenResponseProcessorTest {
         assertNotNull(idTokenDTO);
     }
 
-    @Test(expectedExceptions = ActionExecutionResponseProcessorException.class,
+    @Test(expectedExceptions = ActionExecutionResponseContractException.class,
             expectedExceptionsMessageRegExp = "FAILED status should not be used to process server errors.")
     public void testProcessFailureResponse_WithInternalServerError()
             throws ActionExecutionResponseProcessorException {
@@ -1179,7 +1180,7 @@ public class PreIssueIDTokenResponseProcessorTest {
         processor.processFailureResponse(flowContext, responseContext);
     }
 
-    @Test(expectedExceptions = ActionExecutionResponseProcessorException.class,
+    @Test(expectedExceptions = ActionExecutionResponseContractException.class,
             expectedExceptionsMessageRegExp = "FAILED status should not be used to process server errors.")
     public void testProcessFailureResponse_WithErrorCode500() throws ActionExecutionResponseProcessorException {
 
