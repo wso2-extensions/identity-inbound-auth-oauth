@@ -57,6 +57,7 @@ import org.wso2.carbon.identity.oauth.internal.OAuthComponentServiceHolder;
 import org.wso2.carbon.identity.oauth.tokenprocessor.DefaultOAuth2RevocationProcessor;
 import org.wso2.carbon.identity.oauth.tokenprocessor.PlainTextPersistenceProcessor;
 import org.wso2.carbon.identity.oauth.tokenprocessor.TokenProvider;
+import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
 import org.wso2.carbon.identity.oauth2.OAuth2Constants;
 import org.wso2.carbon.identity.oauth2.config.models.IssuerDetails;
@@ -113,6 +114,7 @@ import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.SUB_ORG_START_LEVEL;
 
 @WithCarbonHome
@@ -517,6 +519,51 @@ public class TokenValidationHandlerTest {
                 assertThrows(IdentityOAuth2Exception.class, () ->
                         oAuth2JWTTokenValidator.validateAccessToken(validationReqDTO));
             }
+        }
+    }
+
+    @DataProvider(name = "unparsableJWTTokenProvider")
+    public Object[][] unparsableJWTTokenProvider() {
+
+        return new Object[][]{
+                // Header is not a JSON object ("not json").
+                {"bm90IGpzb24.eyJzdWIiOiJ4In0.c2ln"},
+                // Header is valid, claims are not a JSON object.
+                {"eyJhbGciOiJSUzI1NiJ9.bm90IGpzb24.c2ln"}
+        };
+    }
+
+    @Test(dataProvider = "unparsableJWTTokenProvider")
+    public void testValidateUnparsableJWTTokenIsClientError(String token) {
+
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            oAuth2Util.when(OAuth2Util::isRefreshTokenPersistenceEnabled).thenReturn(true);
+            OAuth2TokenValidationMessageContext validationReqDTO = getOAuth2TokenValidationMessageContext(
+                    token, "jwt", "dummyKey", "dummyValue");
+
+            // A token that cannot be parsed is a client error, so introspection returns it as inactive without
+            // logging a server error.
+            assertThrows(IdentityOAuth2ClientException.class, () ->
+                    oAuth2JWTTokenValidator.validateAccessToken(validationReqDTO));
+        }
+    }
+
+    @Test
+    public void testValidateJWTTokenClaimSetServerErrorIsNotClientError() {
+
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class);
+             MockedStatic<JWTUtils> jwtUtils = mockStatic(JWTUtils.class)) {
+            oAuth2Util.when(OAuth2Util::isRefreshTokenPersistenceEnabled).thenReturn(true);
+            jwtUtils.when(() -> JWTUtils.isJWT(anyString())).thenCallRealMethod();
+            jwtUtils.when(() -> JWTUtils.parseJWT(anyString())).thenCallRealMethod();
+            jwtUtils.when(() -> JWTUtils.getJWTClaimSet(any()))
+                    .thenThrow(new IdentityOAuth2Exception("Server error."));
+            OAuth2TokenValidationMessageContext validationReqDTO = getOAuth2TokenValidationMessageContext(
+                    "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln", "jwt", "dummyKey", "dummyValue");
+
+            IdentityOAuth2Exception exception = expectThrows(IdentityOAuth2Exception.class, () ->
+                    oAuth2JWTTokenValidator.validateAccessToken(validationReqDTO));
+            assertFalse(exception instanceof IdentityOAuth2ClientException);
         }
     }
 
