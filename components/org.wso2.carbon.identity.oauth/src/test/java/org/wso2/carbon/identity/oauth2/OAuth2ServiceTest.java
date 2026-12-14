@@ -30,10 +30,13 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Listeners;
 import org.testng.annotations.Test;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
+import org.wso2.carbon.identity.action.execution.api.constant.ActionExecutionError;
+import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionException;
 import org.wso2.carbon.identity.application.authentication.framework.model.AuthenticatedUser;
 import org.wso2.carbon.identity.application.authentication.framework.util.FrameworkUtils;
 import org.wso2.carbon.identity.application.common.model.User;
 import org.wso2.carbon.identity.base.IdentityException;
+import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
@@ -84,6 +87,7 @@ import org.wso2.carbon.utils.multitenancy.MultitenantConstants;
 import org.wso2.carbon.utils.multitenancy.MultitenantUtils;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -596,6 +600,54 @@ public class OAuth2ServiceTest {
                     .thenThrow((Exception) exception);
             assertEquals(oAuth2Service.issueAccessToken(new OAuth2AccessTokenReqDTO())
                     .getErrorCode(), errorMsg);
+        }
+    }
+
+    @DataProvider(name = "TenantActionFailureDataProvider")
+    public Object[][] tenantActionFailureDataProvider() {
+
+        Exception endpointFailure = new IdentityOAuth2Exception("Error occurred while executing pre issue access " +
+                "token actions.", new ActionExecutionException("Received an invalid or unexpected response.",
+                ActionExecutionError.ENDPOINT_FAILURE));
+        Exception otherActionFailure = new IdentityOAuth2Exception("Error occurred while executing pre issue " +
+                "access token actions.", new ActionExecutionException("Error occurred while retrieving actions."));
+        return new Object[][]{
+                {true, endpointFailure, true},
+                {false, endpointFailure, false},
+                {true, otherActionFailure, false},
+                {true, new IdentityOAuth2Exception("Server error."), false}
+        };
+    }
+
+    @Test(dataProvider = "TenantActionFailureDataProvider")
+    public void testIsTenantActionFailure(boolean skipServerLog, Exception exception, boolean expected)
+            throws Exception {
+
+        loggerUtils.when(() -> LoggerUtils.isServerLogSkipped(LogConstants.TENANT_CONNECTION_ACTION))
+                .thenReturn(skipServerLog);
+        Method method = OAuth2Service.class.getDeclaredMethod("isTenantActionFailure", Throwable.class);
+        method.setAccessible(true);
+        assertEquals(method.invoke(null, exception), expected);
+    }
+
+    @Test
+    public void testIssueAccessTokenWithSkippedActionFailure() throws IdentityException {
+
+        try (MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class);
+             MockedStatic<AccessTokenIssuer> accessTokenIssuer = mockStatic(AccessTokenIssuer.class)) {
+            identityTenantUtil.when(() -> IdentityTenantUtil.getTenantId(anyString())).thenReturn(-1234);
+            identityTenantUtil.when(() -> IdentityTenantUtil.getTenantDomain(-1234)).thenReturn("carbon.super");
+            loggerUtils.when(() -> LoggerUtils.isServerLogSkipped(LogConstants.TENANT_CONNECTION_ACTION))
+                    .thenReturn(true);
+            AccessTokenIssuer mockAccessTokenIssuer = mock(AccessTokenIssuer.class);
+            accessTokenIssuer.when(AccessTokenIssuer::getInstance).thenReturn(mockAccessTokenIssuer);
+            when(mockAccessTokenIssuer.issue(any(OAuth2AccessTokenReqDTO.class))).thenThrow(
+                    new IdentityOAuth2Exception("Error occurred while executing pre issue access token actions.",
+                            new ActionExecutionException("Received an invalid or unexpected response.",
+                                    ActionExecutionError.ENDPOINT_FAILURE)));
+            // The request still fails as a server error; only the server log level changes.
+            assertEquals(oAuth2Service.issueAccessToken(new OAuth2AccessTokenReqDTO()).getErrorCode(),
+                    "server_error");
         }
     }
 
