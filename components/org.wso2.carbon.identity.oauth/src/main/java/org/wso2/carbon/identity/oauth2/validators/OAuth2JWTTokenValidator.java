@@ -29,6 +29,7 @@ import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.common.OAuthConstants;
+import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
 import org.wso2.carbon.identity.oauth2.model.AccessTokenDO;
 import org.wso2.carbon.identity.oauth2.util.JWTUtils;
@@ -71,8 +72,19 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
                     .resultStatus(DiagnosticLog.ResultStatus.FAILED);
         }
         try {
-            SignedJWT signedJWT = getSignedJWT(validationReqDTO);
-            Optional<JWTClaimsSet> claimsSet = JWTUtils.getJWTClaimSet(signedJWT);
+            SignedJWT signedJWT;
+            Optional<JWTClaimsSet> claimsSet;
+            try {
+                signedJWT = getSignedJWT(validationReqDTO);
+                claimsSet = JWTUtils.getJWTClaimSet(signedJWT);
+            } catch (ParseException e) {
+                throw handleUnparsableToken(diagnosticLogBuilder, e);
+            } catch (IdentityOAuth2Exception e) {
+                if (e.getCause() instanceof ParseException) {
+                    throw handleUnparsableToken(diagnosticLogBuilder, e.getCause());
+                }
+                throw e;
+            }
             if (!claimsSet.isPresent()) {
                 // diagnosticLogBuilder will be null if diagnostic logs are disabled.
                 if (diagnosticLogBuilder != null) {
@@ -180,6 +192,29 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
     private SignedJWT getSignedJWT(OAuth2TokenValidationMessageContext validationReqDTO) throws ParseException {
 
         return JWTUtils.parseJWT(validationReqDTO.getRequestDTO().getAccessToken().getIdentifier());
+    }
+
+    /**
+     * Build the exception for a token whose header or claims cannot be parsed. Such a token is malformed by the
+     * client, so it is reported as a client error and the token is treated as inactive.
+     *
+     * @param diagnosticLogBuilder Diagnostic log builder, null if diagnostic logs are disabled.
+     * @param cause                The parse failure.
+     * @return IdentityOAuth2ClientException to be thrown by the caller.
+     */
+    private IdentityOAuth2ClientException handleUnparsableToken(DiagnosticLog.DiagnosticLogBuilder diagnosticLogBuilder,
+                                                                Throwable cause) {
+
+        if (log.isDebugEnabled()) {
+            log.debug("Unable to parse the provided JWT token: " + cause.getMessage());
+        }
+        // diagnosticLogBuilder will be null if diagnostic logs are disabled.
+        if (diagnosticLogBuilder != null) {
+            diagnosticLogBuilder.inputParam(LogConstants.InputKeys.ERROR_MESSAGE, cause.getMessage())
+                    .resultMessage("Unable to parse the provided token.");
+            LoggerUtils.triggerDiagnosticLogEvent(diagnosticLogBuilder);
+        }
+        return new IdentityOAuth2ClientException("Unable to parse the provided JWT token.", cause);
     }
 
     /**
