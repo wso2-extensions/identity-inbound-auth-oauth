@@ -25,12 +25,16 @@ import org.apache.commons.logging.LogFactory;
 import org.wso2.carbon.identity.core.util.IdentityDatabaseUtil;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
+import org.wso2.carbon.identity.oauth.dao.SQLQueries.OAuthAppDAOSQLQueries;
 import org.wso2.carbon.identity.oauth.tokenprocessor.HashingPersistenceProcessor;
 import org.wso2.carbon.identity.oauth.tokenprocessor.PlainTextPersistenceProcessor;
 import org.wso2.carbon.identity.oauth.tokenprocessor.TokenPersistenceProcessor;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
 /*
 NOTE
@@ -99,6 +103,29 @@ abstract class AbstractOAuthDAO {
     protected Connection getConnection() {
 
         return IdentityDatabaseUtil.getDBConnection();
+    }
+
+    /**
+     * Get the ID of the OAuth consumer app of the given consumer key in the given tenant.
+     * Token queries filter on this ID as a bound value. Resolving it through a sub query on the consumer key hides
+     * the value from the query optimizer, which then plans every app for the average token count of an app.
+     *
+     * @param connection  Database connection.
+     * @param consumerKey Consumer key of the app.
+     * @param tenantId    Tenant ID of the app.
+     * @return ID of the consumer app, or -1 if there is no app with the consumer key in the tenant.
+     * @throws SQLException If the lookup fails.
+     */
+    protected int getConsumerAppId(Connection connection, String consumerKey, int tenantId) throws SQLException {
+
+        try (PreparedStatement prepStmt = connection.prepareStatement(
+                OAuthAppDAOSQLQueries.GET_APP_ID_BY_CONSUMER_KEY)) {
+            prepStmt.setString(1, consumerKey);
+            prepStmt.setInt(2, tenantId);
+            try (ResultSet resultSet = prepStmt.executeQuery()) {
+                return resultSet.next() ? resultSet.getInt(1) : -1;
+            }
+        }
     }
 
 }

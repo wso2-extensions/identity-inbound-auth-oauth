@@ -650,8 +650,7 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
                         revokeActiveTokensStatement = connection.prepareStatement(sqlQuery);
                         revokeActiveTokensStatement.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
                         revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                        revokeActiveTokensStatement.setString(3, consumerKey);
-                        revokeActiveTokensStatement.setInt(4, appTenantId);
+                        revokeActiveTokensStatement.setInt(3, getConsumerAppId(connection, consumerKey, appTenantId));
                         int count = revokeActiveTokensStatement.executeUpdate();
                         if (log.isDebugEnabled()) {
                             log.debug("Number of rows being updated : " + count);
@@ -661,9 +660,8 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
                     revokeActiveTokensStatement = connection.prepareStatement(SQLQueries.REVOKE_APP_ACCESS_TOKEN);
                     revokeActiveTokensStatement.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
                     revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                    revokeActiveTokensStatement.setString(3, consumerKey);
-                    revokeActiveTokensStatement.setInt(4, appTenantId);
-                    revokeActiveTokensStatement.setString(5, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
+                    revokeActiveTokensStatement.setInt(3, getConsumerAppId(connection, consumerKey, appTenantId));
+                    revokeActiveTokensStatement.setString(4, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
                     revokeActiveTokensStatement.execute();
                 }
             }
@@ -718,8 +716,8 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
                             revokeActiveTokensStatement.setString(1,
                                     OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
                             revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                            revokeActiveTokensStatement.setString(3, consumerKey);
-                            revokeActiveTokensStatement.setInt(4, appTenantId);
+                            revokeActiveTokensStatement.setInt(3,
+                                    getConsumerAppId(connection, consumerKey, appTenantId));
                             int count = revokeActiveTokensStatement.executeUpdate();
                             if (log.isDebugEnabled()) {
                                 log.debug("Number of rows being updated : " + count);
@@ -732,9 +730,8 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
                         revokeActiveTokensStatement.setString(1, OAuthConstants.TokenStates.
                                 TOKEN_STATE_REVOKED);
                         revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                        revokeActiveTokensStatement.setString(3, consumerKey);
-                        revokeActiveTokensStatement.setInt(4, appTenantId);
-                        revokeActiveTokensStatement.setString(5, OAuthConstants.TokenStates.
+                        revokeActiveTokensStatement.setInt(3, getConsumerAppId(connection, consumerKey, appTenantId));
+                        revokeActiveTokensStatement.setString(4, OAuthConstants.TokenStates.
                                 TOKEN_STATE_ACTIVE);
                         revokeActiveTokensStatement.execute();
                     }
@@ -830,9 +827,8 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
             ps.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
             ps.setString(2, UUID.randomUUID().toString());
             ps.setString(3, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
-            ps.setString(4, consumerKey);
-            ps.setInt(5, tenantId);
-            ps.setInt(6, IdentityTenantUtil.getLoginTenantId());
+            ps.setInt(4, getConsumerAppId(connection, consumerKey, tenantId));
+            ps.setInt(5, IdentityTenantUtil.getLoginTenantId());
             ps.executeUpdate();
             IdentityDatabaseUtil.commitTransaction(connection);
         } catch (SQLException e) {
