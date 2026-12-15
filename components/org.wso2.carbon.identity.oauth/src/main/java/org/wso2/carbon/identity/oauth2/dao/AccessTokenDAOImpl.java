@@ -2019,11 +2019,10 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
         Set<String> accessTokens = new HashSet<>();
         try {
             String sqlQuery = OAuth2Util.getTokenPartitionedSqlByUserStore(SQLQueries.
-                    GET_ACCESS_TOKENS_FOR_CONSUMER_KEY, userStoreDomain);
+                    GET_ACCESS_TOKENS_FOR_CONSUMER_KEY_ID, userStoreDomain);
             ps = connection.prepareStatement(sqlQuery);
-            ps.setString(1, consumerKey);
-            ps.setInt(2, IdentityTenantUtil.getLoginTenantId());
-            ps.setString(3, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
+            ps.setInt(1, getConsumerAppId(connection, consumerKey, IdentityTenantUtil.getLoginTenantId()));
+            ps.setString(2, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
             rs = ps.executeQuery();
 
             while (rs.next()) {
@@ -2093,14 +2092,13 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
 
         try {
             String sqlQuery = SQLQueries.
-                    GET_ACTIVE_DETAILS_FOR_CONSUMER_KEY_IDP_NAME_WITH_TIME_CREATED_AND_VALIDITY_PERIOD;
+                    GET_ACTIVE_DETAILS_FOR_CONSUMER_KEY_ID_IDP_NAME_WITH_TIME_CREATED_AND_VALIDITY_PERIOD;
             sqlQuery = OAuth2Util.getTokenPartitionedSqlByUserStore(sqlQuery, userStoreDomain);
 
             ps = connection.prepareStatement(sqlQuery);
-            ps.setString(1, consumerKey);
             int appTenantId = OAuth2Util.getTenantId(appTenantDomain);
-            ps.setInt(2, appTenantId);
-            ps.setString(3, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
+            ps.setInt(1, getConsumerAppId(connection, consumerKey, appTenantId));
+            ps.setString(2, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
             rs = ps.executeQuery();
             while (rs.next()) {
                 String token = rs.getString(2);
@@ -3233,12 +3231,11 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
         Set<AccessTokenDO> accessTokens = new HashSet<>();
         try {
             String sqlQuery = OAuth2Util.getTokenPartitionedSqlByUserStore(SQLQueries.
-                    GET_ACCESS_TOKENS_AND_TOKEN_IDS_FOR_CONSUMER_KEY, userStoreDomain);
+                    GET_ACCESS_TOKENS_AND_TOKEN_IDS_FOR_CONSUMER_KEY_ID, userStoreDomain);
             ps = connection.prepareStatement(sqlQuery);
-            ps.setString(1, consumerKey);
-            ps.setInt(2, IdentityTenantUtil.getLoginTenantId());
-            ps.setString(3, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
-            ps.setString(4, OAuthConstants.Scope.OPENID);
+            ps.setInt(1, getConsumerAppId(connection, consumerKey, IdentityTenantUtil.getLoginTenantId()));
+            ps.setString(2, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
+            ps.setString(3, OAuthConstants.Scope.OPENID);
             rs = ps.executeQuery();
 
             while (rs.next()) {
@@ -3289,12 +3286,11 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
         int appTenantId = OAuth2Util.getTenantId(appTenantDomain);
         try {
             String sqlQuery = OAuth2Util.getTokenPartitionedSqlByUserStore(SQLQueries.
-                    GET_ACCESS_TOKENS_FOR_CONSUMER_KEY_AND_SCOPE, userStoreDomain);
+                    GET_ACCESS_TOKENS_FOR_CONSUMER_KEY_ID_AND_SCOPE, userStoreDomain);
             ps = connection.prepareStatement(sqlQuery);
-            ps.setString(1, consumerKey);
-            ps.setInt(2, appTenantId);
-            ps.setString(3, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
-            ps.setString(4, scope);
+            ps.setInt(1, getConsumerAppId(connection, consumerKey, appTenantId));
+            ps.setString(2, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
+            ps.setString(3, scope);
             resultSet = ps.executeQuery();
 
             while (resultSet.next()) {

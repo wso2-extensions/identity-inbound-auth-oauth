@@ -59,11 +59,13 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.EmptyStackException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -71,10 +73,12 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -92,6 +96,11 @@ public class AccessTokenDAOImplTest {
     private static final String TEST_TENANT_DOMAIN = "TestTenantDomain";
     private static final String TEST_USER1 = "user1";
     private static final String PRIMARY_USER_STORE = "PRIMARY";
+    private static final int CONSUMER_APP_ID = 7;
+    // App of insert_token_binding.sql: ID 1 in tenant 1234 (TEST_TENANT_DOMAIN).
+    private static final String FIXTURE_CONSUMER_KEY = "ca19a540f544777860e44e75f605d924";
+    private static final String LOOKUP_TOKEN_ID = "consumer_key_lookup_token_id";
+    private static final String LOOKUP_ACCESS_TOKEN = "consumer_key_lookup_access_token";
 
     private AccessTokenDAOImpl accessTokenDAO;
     private static Map<String, BasicDataSource> dataSourceMap = new HashMap<>();
@@ -690,7 +699,9 @@ public class AccessTokenDAOImplTest {
             when(mockConnection.prepareStatement(anyString())).thenReturn(mockPs);
             when(mockPs.executeQuery()).thenReturn(mockRs);
 
-            when(mockRs.next()).thenReturn(true, false);
+            // First row: the consumer app ID lookup. Second row: the token.
+            when(mockRs.next()).thenReturn(true, true, false);
+            when(mockRs.getInt(1)).thenReturn(CONSUMER_APP_ID);
             when(mockRs.getString(1)).thenReturn(authzUser);
             when(mockRs.getString(2)).thenReturn(token);
             when(mockRs.getInt(3)).thenReturn(tenantId);
@@ -703,11 +714,158 @@ public class AccessTokenDAOImplTest {
 
             Set<AccessTokenDO> result = accessTokenDAO.getActiveAcessTokenDataByConsumerKey(consumerKey);
 
+            verify(mockPs).setInt(1, CONSUMER_APP_ID);
             assertFalse(result.isEmpty());
             AccessTokenDO accessTokenDO = result.iterator().next();
             assertEquals(accessTokenDO.getAccessToken(), token);
             assertEquals(accessTokenDO.getIssuedTime(), issuedTime);
             assertEquals(accessTokenDO.getValidityPeriod(), validityPeriod);
+        }
+    }
+
+    @Test
+    public void testTokenLookupsByConsumerKeyFilterOnTheBoundAppId() throws Exception {
+
+        List<String> statements = new ArrayList<>();
+        List<Connection> connections = new ArrayList<>();
+        mockConsumerKeyLookupEnvironment(statements, connections);
+        try (Connection setUpConnection = DAOUtils.getConnection(DB_NAME)) {
+            insertActiveOpenidToken(setUpConnection);
+        }
+        try (MockedStatic<OAuthComponentServiceHolder> oAuthComponentServiceHolder =
+                     mockStatic(OAuthComponentServiceHolder.class)) {
+            oAuthComponentServiceHolder.when(OAuthComponentServiceHolder::getInstance)
+                    .thenReturn(mockOAuthComponentServiceHolder);
+
+            assertTrue(accessTokens(accessTokenDAO.getActiveAcessTokenDataByConsumerKey(FIXTURE_CONSUMER_KEY,
+                    TEST_TENANT_DOMAIN)).contains(LOOKUP_ACCESS_TOKEN));
+            assertTrue(accessTokenDAO.getActiveTokensByConsumerKey(FIXTURE_CONSUMER_KEY)
+                    .contains(LOOKUP_ACCESS_TOKEN));
+            assertEquals(accessTokens(accessTokenDAO
+                            .getActiveTokenSetWithTokenIdByConsumerKeyForOpenidScope(FIXTURE_CONSUMER_KEY)),
+                    Collections.singleton(LOOKUP_ACCESS_TOKEN));
+            assertTrue(accessTokens(accessTokenDAO.getActiveTokenSetWithTokenIdByConsumerKeyAndScope(
+                    FIXTURE_CONSUMER_KEY, TEST_TENANT_DOMAIN, Collections.singletonList(OAuthConstants.Scope.OPENID)))
+                    .contains(LOOKUP_ACCESS_TOKEN));
+
+            assertTokenStatementsFilterOnBoundAppId(statements, 4);
+        } finally {
+            closeConnections(connections);
+            try (Connection cleanUpConnection = DAOUtils.getConnection(DB_NAME)) {
+                deleteToken(cleanUpConnection);
+            }
+        }
+    }
+
+    @Test
+    public void testTokenLookupsByConsumerKeyReturnNothingWhenTheAppIsNotInTheTenant() throws Exception {
+
+        List<String> statements = new ArrayList<>();
+        List<Connection> connections = new ArrayList<>();
+        mockConsumerKeyLookupEnvironment(statements, connections);
+        // The fixture app lives in tenant 1234; look it up from carbon.super (-1234).
+        identityTenantUtil.when(IdentityTenantUtil::getLoginTenantId).thenReturn(-1234);
+        try {
+            assertTrue(accessTokenDAO.getActiveAcessTokenDataByConsumerKey(FIXTURE_CONSUMER_KEY, "carbon.super")
+                    .isEmpty());
+            assertTrue(accessTokenDAO.getActiveTokensByConsumerKey(FIXTURE_CONSUMER_KEY).isEmpty());
+            assertTrue(accessTokenDAO.getActiveTokenSetWithTokenIdByConsumerKeyForOpenidScope(FIXTURE_CONSUMER_KEY)
+                    .isEmpty());
+            assertTrue(accessTokenDAO.getActiveTokenSetWithTokenIdByConsumerKeyAndScope("unknownConsumerKey",
+                    TEST_TENANT_DOMAIN, Collections.singletonList(OAuthConstants.Scope.OPENID)).isEmpty());
+
+            assertTokenStatementsFilterOnBoundAppId(statements, 4);
+        } finally {
+            closeConnections(connections);
+        }
+    }
+
+    /**
+     * Serve every DAO connection from the H2 fixture, recording the SQL of each prepared statement.
+     */
+    private void mockConsumerKeyLookupEnvironment(List<String> statements, List<Connection> connections)
+            throws IdentityOAuth2Exception {
+
+        identityDatabaseUtil.when(() -> IdentityDatabaseUtil.getDBConnection(anyBoolean()))
+                .thenAnswer(invocation -> recordingConnection(statements, connections));
+        identityDatabaseUtil.when(IdentityDatabaseUtil::getDBConnection)
+                .thenAnswer(invocation -> recordingConnection(statements, connections));
+        identityTenantUtil.when(IdentityTenantUtil::getLoginTenantId).thenReturn(1234);
+        identityTenantUtil.when(() -> IdentityTenantUtil.getTenantDomain(1234)).thenReturn(TEST_TENANT_DOMAIN);
+        oAuth2Util.when(() -> OAuth2Util.getTenantDomain(1234)).thenReturn(TEST_TENANT_DOMAIN);
+        identityUtil.when(IdentityUtil::getPrimaryDomainName).thenReturn(PRIMARY_USER_STORE);
+        lenient().when(mockTokenPersistenceProcessor.getPreprocessedAccessTokenIdentifier(anyString()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    private Connection recordingConnection(List<String> statements, List<Connection> connections)
+            throws SQLException {
+
+        Connection recordingConnection = spy(DAOUtils.getConnection(DB_NAME));
+        doAnswer(invocation -> {
+            statements.add(invocation.getArgument(0));
+            return invocation.callRealMethod();
+        }).when(recordingConnection).prepareStatement(anyString());
+        connections.add(recordingConnection);
+        return recordingConnection;
+    }
+
+    private static void assertTokenStatementsFilterOnBoundAppId(List<String> statements, int expectedCount) {
+
+        List<String> tokenStatements = statements.stream()
+                .filter(sql -> sql.contains("IDN_OAUTH2_ACCESS_TOKEN"))
+                .collect(Collectors.toList());
+        assertEquals(tokenStatements.size(), expectedCount, "Unexpected token statements: " + tokenStatements);
+        for (String sql : tokenStatements) {
+            assertTrue(sql.contains("CONSUMER_KEY_ID = ?"), "Token lookup does not bind the app ID: " + sql);
+            assertFalse(sql.contains("IDN_OAUTH_CONSUMER_APPS"),
+                    "Token lookup resolves the app ID in a sub query: " + sql);
+        }
+    }
+
+    private static Set<String> accessTokens(Set<AccessTokenDO> accessTokenDOs) {
+
+        return accessTokenDOs.stream().map(AccessTokenDO::getAccessToken).collect(Collectors.toSet());
+    }
+
+    private static void insertActiveOpenidToken(Connection connection) throws SQLException {
+
+        try (PreparedStatement tokenStatement = connection.prepareStatement("INSERT INTO IDN_OAUTH2_ACCESS_TOKEN " +
+                "(TOKEN_ID, ACCESS_TOKEN, REFRESH_TOKEN, CONSUMER_KEY_ID, AUTHZ_USER, TENANT_ID, USER_DOMAIN, " +
+                "USER_TYPE, GRANT_TYPE, TIME_CREATED, REFRESH_TOKEN_TIME_CREATED, VALIDITY_PERIOD, " +
+                "REFRESH_TOKEN_VALIDITY_PERIOD, TOKEN_SCOPE_HASH, TOKEN_STATE, TOKEN_STATE_ID, SUBJECT_IDENTIFIER, " +
+                "IDP_ID, AUTHORIZED_ORGANIZATION) VALUES (?, ?, 'lookup_refresh_token', 1, 'lookupUser', 1234, " +
+                "'PRIMARY', 'APPLICATION_USER', 'authorization_code', NOW(), NOW(), 3600000, 86400000, " +
+                "'lookup_scope_hash', 'ACTIVE', 'NONE', 'lookupUser', 1, 'NONE')");
+             PreparedStatement scopeStatement = connection.prepareStatement("INSERT INTO " +
+                     "IDN_OAUTH2_ACCESS_TOKEN_SCOPE (TOKEN_ID, TOKEN_SCOPE, TENANT_ID) VALUES (?, 'openid', 1234)")) {
+            tokenStatement.setString(1, LOOKUP_TOKEN_ID);
+            tokenStatement.setString(2, LOOKUP_ACCESS_TOKEN);
+            tokenStatement.executeUpdate();
+            scopeStatement.setString(1, LOOKUP_TOKEN_ID);
+            scopeStatement.executeUpdate();
+        }
+    }
+
+    private static void deleteToken(Connection connection) throws SQLException {
+
+        try (PreparedStatement scopeStatement = connection.prepareStatement(
+                "DELETE FROM IDN_OAUTH2_ACCESS_TOKEN_SCOPE WHERE TOKEN_ID = ?");
+             PreparedStatement tokenStatement = connection.prepareStatement(
+                     "DELETE FROM IDN_OAUTH2_ACCESS_TOKEN WHERE TOKEN_ID = ?")) {
+            scopeStatement.setString(1, LOOKUP_TOKEN_ID);
+            scopeStatement.executeUpdate();
+            tokenStatement.setString(1, LOOKUP_TOKEN_ID);
+            tokenStatement.executeUpdate();
+        }
+    }
+
+    private static void closeConnections(List<Connection> connections) throws SQLException {
+
+        for (Connection connection : connections) {
+            if (!connection.isClosed()) {
+                connection.close();
+            }
         }
     }
 

@@ -642,28 +642,29 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
 
             //Revoke all active access tokens
             if (ArrayUtils.isNotEmpty(accessTokens)) {
+                int consumerAppId = getConsumerAppId(connection, consumerKey, appTenantId);
                 if (OAuth2Util.checkAccessTokenPartitioningEnabled() && OAuth2Util.checkUserNameAssertionEnabled()) {
                     for (String token : accessTokens) {
-                        String sqlQuery = OAuth2Util.getTokenPartitionedSqlByToken(SQLQueries.REVOKE_APP_ACCESS_TOKEN,
+                        String sqlQuery = OAuth2Util.getTokenPartitionedSqlByToken(
+                                SQLQueries.REVOKE_APP_ACCESS_TOKEN_BY_CONSUMER_KEY_ID,
                                 token);
 
                         revokeActiveTokensStatement = connection.prepareStatement(sqlQuery);
                         revokeActiveTokensStatement.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
                         revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                        revokeActiveTokensStatement.setString(3, consumerKey);
-                        revokeActiveTokensStatement.setInt(4, appTenantId);
+                        revokeActiveTokensStatement.setInt(3, consumerAppId);
                         int count = revokeActiveTokensStatement.executeUpdate();
                         if (log.isDebugEnabled()) {
                             log.debug("Number of rows being updated : " + count);
                         }
                     }
                 } else {
-                    revokeActiveTokensStatement = connection.prepareStatement(SQLQueries.REVOKE_APP_ACCESS_TOKEN);
+                    revokeActiveTokensStatement = connection.prepareStatement(
+                            SQLQueries.REVOKE_APP_ACCESS_TOKEN_BY_CONSUMER_KEY_ID);
                     revokeActiveTokensStatement.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
                     revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                    revokeActiveTokensStatement.setString(3, consumerKey);
-                    revokeActiveTokensStatement.setInt(4, appTenantId);
-                    revokeActiveTokensStatement.setString(5, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
+                    revokeActiveTokensStatement.setInt(3, consumerAppId);
+                    revokeActiveTokensStatement.setString(4, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
                     revokeActiveTokensStatement.execute();
                 }
             }
@@ -710,16 +711,17 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
         try (Connection connection = IdentityDatabaseUtil.getDBConnection()) {
             //Revoke all active access tokens
             if (ArrayUtils.isNotEmpty(accessTokens)) {
+                int consumerAppId = getConsumerAppId(connection, consumerKey, appTenantId);
                 if (OAuth2Util.checkAccessTokenPartitioningEnabled() && OAuth2Util.checkUserNameAssertionEnabled()) {
                     for (String token : accessTokens) {
-                        String sqlQuery = OAuth2Util.getTokenPartitionedSqlByToken(SQLQueries.REVOKE_APP_ACCESS_TOKEN,
+                        String sqlQuery = OAuth2Util.getTokenPartitionedSqlByToken(
+                                SQLQueries.REVOKE_APP_ACCESS_TOKEN_BY_CONSUMER_KEY_ID,
                                 token);
                         try (PreparedStatement revokeActiveTokensStatement = connection.prepareStatement(sqlQuery)) {
                             revokeActiveTokensStatement.setString(1,
                                     OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
                             revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                            revokeActiveTokensStatement.setString(3, consumerKey);
-                            revokeActiveTokensStatement.setInt(4, appTenantId);
+                            revokeActiveTokensStatement.setInt(3, consumerAppId);
                             int count = revokeActiveTokensStatement.executeUpdate();
                             if (log.isDebugEnabled()) {
                                 log.debug("Number of rows being updated : " + count);
@@ -728,13 +730,12 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
                     }
                 } else {
                     try (PreparedStatement revokeActiveTokensStatement = connection.prepareStatement(SQLQueries.
-                            REVOKE_APP_ACCESS_TOKEN)) {
+                            REVOKE_APP_ACCESS_TOKEN_BY_CONSUMER_KEY_ID)) {
                         revokeActiveTokensStatement.setString(1, OAuthConstants.TokenStates.
                                 TOKEN_STATE_REVOKED);
                         revokeActiveTokensStatement.setString(2, UUID.randomUUID().toString());
-                        revokeActiveTokensStatement.setString(3, consumerKey);
-                        revokeActiveTokensStatement.setInt(4, appTenantId);
-                        revokeActiveTokensStatement.setString(5, OAuthConstants.TokenStates.
+                        revokeActiveTokensStatement.setInt(3, consumerAppId);
+                        revokeActiveTokensStatement.setString(4, OAuthConstants.TokenStates.
                                 TOKEN_STATE_ACTIVE);
                         revokeActiveTokensStatement.execute();
                     }
@@ -824,15 +825,15 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
         Connection connection = IdentityDatabaseUtil.getDBConnection();
         PreparedStatement ps = null;
         try {
-            String sql = OAuth2Util.getTokenPartitionedSqlByUserStore(SQLQueries.REVOKE_SAAS_TOKENS_OF_OTHER_TENANTS,
+            String sql = OAuth2Util.getTokenPartitionedSqlByUserStore(
+                    SQLQueries.REVOKE_SAAS_TOKENS_OF_OTHER_TENANTS_BY_CONSUMER_KEY_ID,
                     userStoreDomain);
             ps = connection.prepareStatement(sql);
             ps.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_REVOKED);
             ps.setString(2, UUID.randomUUID().toString());
             ps.setString(3, OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE);
-            ps.setString(4, consumerKey);
-            ps.setInt(5, tenantId);
-            ps.setInt(6, IdentityTenantUtil.getLoginTenantId());
+            ps.setInt(4, getConsumerAppId(connection, consumerKey, tenantId));
+            ps.setInt(5, IdentityTenantUtil.getLoginTenantId());
             ps.executeUpdate();
             IdentityDatabaseUtil.commitTransaction(connection);
         } catch (SQLException e) {
