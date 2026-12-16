@@ -51,6 +51,7 @@ import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.OAuthUtil;
 import org.wso2.carbon.identity.oauth.cache.AppInfoCache;
+import org.wso2.carbon.identity.oauth.common.OAuthConstants;
 import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth.internal.OAuthComponentServiceHolder;
@@ -112,6 +113,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
@@ -355,6 +357,140 @@ public class TokenValidationHandlerTest {
                 assertEquals(oAuth2IntrospectionResponseDTO.getBindingReference(), "test_binding_reference");
                 assertEquals(oAuth2IntrospectionResponseDTO.getCnfBindingValue(),
                         "R4Hj_0nNdIzVvPdCdsWlxNKm6a74cszp4Za4M1iE8P9");
+            }
+        }
+    }
+
+    @DataProvider(name = "usernameInIntrospectionResponseDataProvider")
+    public Object[][] usernameInIntrospectionResponseDataProvider() {
+
+        String appToken = OAuthConstants.UserType.APPLICATION;
+        String userToken = OAuthConstants.UserType.APPLICATION_USER;
+        return new Object[][]{
+                // removeUsernameServerConfig, overrideAppVersion, applicationVersion, tokenType, usernameExpected.
+                // Legacy applications (below v1.0.0) follow the server configuration.
+                {false, false, "v0.0.0", appToken, true},
+                {false, true, "v0.0.0", appToken, true},
+                {true, false, "v0.0.0", appToken, false},
+                {true, true, "v0.0.0", appToken, false},
+                // Default (override disabled): application version v1.0.0 or above always removes the username.
+                {false, false, "v1.0.0", appToken, false},
+                {false, false, "v3.0.0", appToken, false},
+                {true, false, "v1.0.0", appToken, false},
+                // Override enabled: the server configuration alone decides, regardless of the application version.
+                {false, true, "v1.0.0", appToken, true},
+                {false, true, "v3.0.0", appToken, true},
+                {true, true, "v1.0.0", appToken, false},
+                {true, true, "v3.0.0", appToken, false},
+                // Tokens issued for users always carry the username.
+                {true, false, "v1.0.0", userToken, true},
+                {false, true, "v1.0.0", userToken, true},
+                {true, true, "v3.0.0", userToken, true}
+        };
+    }
+
+    @Test(dataProvider = "usernameInIntrospectionResponseDataProvider")
+    public void testUsernameInIntrospectionResponse(boolean removeUsernameServerConfig, boolean overrideAppVersion,
+                                                    String applicationVersion, String accessTokenType,
+                                                    boolean usernameExpected) throws Exception {
+
+        try (MockedStatic<OAuthServerConfiguration> oAuthServerConfiguration = mockStatic(
+                OAuthServerConfiguration.class);
+             MockedStatic<IdentityDatabaseUtil> identityDatabaseUtil = mockStatic(IdentityDatabaseUtil.class);
+             MockedStatic<OAuth2ServiceComponentHolder> oAuth2ServiceComponentHolder =
+                     mockStatic(OAuth2ServiceComponentHolder.class);
+             MockedStatic<OrganizationManagementUtil> organizationManagementUtil =
+                     mockStatic(OrganizationManagementUtil.class);
+             MockedStatic<OAuthTokenPersistenceFactory> oAuthTokenPersistenceFactory =
+                     mockStatic(OAuthTokenPersistenceFactory.class);
+             MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class);
+             MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class)) {
+
+            organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(anyString()))
+                    .thenReturn(false);
+            mockRequiredObjects(oAuthServerConfiguration, identityDatabaseUtil);
+            when(mockOAuthServerConfiguration.isRemoveUsernameFromIntrospectionResponseForAppTokensEnabled())
+                    .thenReturn(removeUsernameServerConfig);
+            lenient().when(mockOAuthServerConfiguration
+                    .isRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersionEnabled())
+                    .thenReturn(overrideAppVersion);
+
+            OAuth2ServiceComponentHolder oAuth2ServiceComponentHolderInstance =
+                    Mockito.mock(OAuth2ServiceComponentHolder.class);
+            oAuth2ServiceComponentHolder.when(OAuth2ServiceComponentHolder::getInstance)
+                    .thenReturn(oAuth2ServiceComponentHolderInstance);
+
+            when(realmService.getTenantManager()).thenReturn(tenantManager);
+            lenient().doReturn(MultitenantConstants.SUPER_TENANT_ID).when(tenantManager)
+                    .getTenantId(Mockito.anyString());
+            lenient().doReturn(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME).when(tenantManager)
+                    .getDomain(Mockito.anyInt());
+            OAuthComponentServiceHolder.getInstance().setRealmService(realmService);
+            IdentityTenantUtil.setRealmService(realmService);
+            OAuthComponentServiceHolder.getInstance().setOrganizationManager(organizationManager);
+            lenient().when(realmService.getBootstrapRealmConfiguration()).thenReturn(realmConfiguration);
+            identityUtil.when(IdentityUtil::getPrimaryDomainName).thenReturn("PRIMARY");
+            // Used when building the fully qualified username of the token's authorized user.
+            identityUtil.when(() -> IdentityUtil.addDomainToName(anyString(), anyString())).thenCallRealMethod();
+
+            AuthenticatedUser user = new AuthenticatedUser();
+            user.setUserName("user1");
+            user.setUserStoreDomain("PRIMARY");
+            user.setTenantDomain(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+            AccessTokenDO accessTokenDO = new AccessTokenDO(clientId, user, scopeArraySorted, issuedTime,
+                    refreshTokenIssuedTime, validityPeriodInMillis, refreshTokenValidityPeriodInMillis,
+                    accessTokenType, authorizationCode);
+            accessTokenDO.setTokenId("usernameTestTokenId");
+
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setTenantDomain(
+                    MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setTenantId(MultitenantConstants.SUPER_TENANT_ID);
+            TokenProvider tokenProvider = Mockito.mock(TokenProvider.class);
+            when(oAuth2ServiceComponentHolderInstance.getTokenProvider()).thenReturn(tokenProvider);
+            when(tokenProvider.getVerifiedAccessToken(Mockito.anyString(), Mockito.anyBoolean()))
+                    .thenReturn(accessTokenDO);
+
+            OAuthTokenPersistenceFactory mockOAuthTokenPersistenceFactory =
+                    Mockito.mock(OAuthTokenPersistenceFactory.class);
+            TokenManagementDAO tokenManagementDAO = Mockito.mock(TokenManagementDAO.class);
+            oAuthTokenPersistenceFactory.when(OAuthTokenPersistenceFactory::getInstance)
+                    .thenReturn(mockOAuthTokenPersistenceFactory);
+            lenient().when(mockOAuthTokenPersistenceFactory.getTokenManagementDAO()).thenReturn(tokenManagementDAO);
+            lenient().when(tokenManagementDAO.getRefreshToken(Mockito.anyString())).thenReturn(accessTokenDO);
+
+            OAuthAppDO oAuthAppDO = new OAuthAppDO();
+            oAuthAppDO.setTokenType(DEFAULT_TOKEN_TYPE);
+            oAuthAppDO.setApplicationName("testApp");
+
+            OAuth2TokenValidationRequestDTO validationRequestDTO = new OAuth2TokenValidationRequestDTO();
+            OAuth2TokenValidationRequestDTO.OAuth2AccessToken accessToken =
+                    validationRequestDTO.new OAuth2AccessToken();
+            accessToken.setIdentifier("usernameTestAccessToken");
+            accessToken.setTokenType("bearer");
+            validationRequestDTO.setAccessToken(accessToken);
+
+            oAuth2Util.when(OAuth2Util::getPersistenceProcessor).thenReturn(new PlainTextPersistenceProcessor());
+            oAuth2Util.when(() -> OAuth2Util.getAppInformationByAccessTokenDO(any())).thenReturn(oAuthAppDO);
+            oAuth2Util.when(() -> OAuth2Util.getAccessTokenExpireMillis(any(), Mockito.anyBoolean()))
+                    .thenReturn(1000L);
+            oAuth2Util.when(() -> OAuth2Util.isAppVersionAllowed(anyString(), anyString())).thenCallRealMethod();
+            ServiceProvider serviceProvider = new ServiceProvider();
+            serviceProvider.setApplicationVersion(applicationVersion);
+            oAuth2Util.when(() -> OAuth2Util.getServiceProvider(anyString(), any())).thenReturn(serviceProvider);
+            oAuth2Util.when(() -> OAuth2Util.getTenantDomain(anyInt())).thenReturn(StringUtils.EMPTY);
+
+            OAuth2IntrospectionResponseDTO introspectionResponseDTO =
+                    tokenValidationHandler.buildIntrospectionResponse(validationRequestDTO);
+
+            assertNotNull(introspectionResponseDTO);
+            assertTrue(introspectionResponseDTO.isActive());
+            if (usernameExpected) {
+                assertNotNull(introspectionResponseDTO.getUsername(), "Username is expected in the "
+                        + "introspection response.");
+                assertTrue(introspectionResponseDTO.getUsername().contains("user1"));
+            } else {
+                assertNull(introspectionResponseDTO.getUsername(), "Username is not expected in the "
+                        + "introspection response.");
             }
         }
     }

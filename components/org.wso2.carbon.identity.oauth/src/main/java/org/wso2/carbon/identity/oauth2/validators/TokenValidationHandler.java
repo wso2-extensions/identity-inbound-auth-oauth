@@ -665,6 +665,11 @@ public class TokenValidationHandler {
                     .isAppVersionAllowed(serviceProvider.getApplicationVersion(),
                             ApplicationConstants.ApplicationVersion.APP_VERSION_V1);
             boolean isAppTokenType = StringUtils.equals(OAuthConstants.UserType.APPLICATION, tokenType);
+            // When enabled, the RemoveUsernameFromIntrospectionResponseForAppTokens server configuration alone
+            // decides whether the username is removed for application tokens, and the application version
+            // is not considered.
+            boolean removeUsernameFromAppTokenEnabledOverrideAppVersion = OAuthServerConfiguration.getInstance()
+                    .isRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersionEnabled();
 
             // should be in seconds
             introResp.setIat(accessTokenDO.getIssuedTime().getTime() / 1000);
@@ -673,8 +678,8 @@ public class TokenValidationHandler {
             // token scopes
             introResp.setScope(OAuth2Util.buildScopeString((accessTokenDO.getScope())));
             // set user-name
-            if (!(removeUsernameFromAppTokenEnabled || removeUsernameFromAppTokenEnabledServerConfig)
-                    || !isAppTokenType) {
+            if (!((removeUsernameFromAppTokenEnabled && !removeUsernameFromAppTokenEnabledOverrideAppVersion)
+                    || removeUsernameFromAppTokenEnabledServerConfig) || !isAppTokenType) {
                 introResp.setUsername(getAuthzUser(accessTokenDO));
             }
             // add client id

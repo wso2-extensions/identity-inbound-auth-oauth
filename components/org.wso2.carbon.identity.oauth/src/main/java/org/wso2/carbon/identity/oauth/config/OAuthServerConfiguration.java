@@ -196,6 +196,7 @@ public class OAuthServerConfiguration {
     private boolean allowCrossTenantIntrospectionForSubOrgTokens = false;
     private boolean useClientIdAsSubClaimForAppTokens = true;
     private boolean removeUsernameFromIntrospectionResponseForAppTokens = true;
+    private boolean removeUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion = false;
     private boolean useLegacyScopesAsAliasForNewScopes = false;
     private boolean useLegacyPermissionAccessForUserBasedAuth = false;
     private String accessTokenPartitioningDomains = null;
@@ -613,6 +614,9 @@ public class OAuthServerConfiguration {
 
         // Read config for remove username from introspection response for application tokens.
         parseRemoveUsernameFromIntrospectionResponseForAppTokens(oauthElem);
+
+        // Read config for overriding the application version check for the above configuration.
+        parseRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion(oauthElem);
 
         // Set the availability of oauth_response.jsp page.
         setOAuthResponseJspPageAvailable();
@@ -4495,6 +4499,34 @@ public class OAuthServerConfiguration {
     }
 
     /**
+     * Parses the RemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion configuration.
+     * When enabled, the RemoveUsernameFromIntrospectionResponseForAppTokens server configuration alone decides
+     * whether the username is removed from the introspection response for application tokens.
+     *
+     * @param oauthConfigElem oauthConfigElem.
+     */
+    private void parseRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion(
+            OMElement oauthConfigElem) {
+
+        OMElement overrideAppVersionElem = oauthConfigElem.getFirstChildWithName(getQNameWithIdentityNS(
+                ConfigElements.REMOVE_USERNAME_FROM_INTROSPECTION_RESPONSE_FOR_APP_TOKENS_OVERRIDE_APP_VERSION));
+        if (overrideAppVersionElem != null) {
+            removeUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion =
+                    Boolean.parseBoolean(overrideAppVersionElem.getText());
+        }
+    }
+
+    /**
+     * This method returns the value of the property
+     * RemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion for the OAuth configuration in
+     * identity.xml.
+     */
+    public boolean isRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersionEnabled() {
+
+        return removeUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion;
+    }
+
+    /**
      * Parse the UseLegacyScopesAsAliasForNewScopes configuration that used to use legacy scopes as alias for
      * new scopes.
      *
@@ -5013,6 +5045,8 @@ public class OAuthServerConfiguration {
         private static final String USE_CLIENT_ID_AS_SUB_CLAIM_FOR_APP_TOKENS = "UseClientIdAsSubClaimForAppTokens";
         private static final String REMOVE_USERNAME_FROM_INTROSPECTION_RESPONSE_FOR_APP_TOKENS =
                 "RemoveUsernameFromIntrospectionResponseForAppTokens";
+        private static final String REMOVE_USERNAME_FROM_INTROSPECTION_RESPONSE_FOR_APP_TOKENS_OVERRIDE_APP_VERSION =
+                "RemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion";
 
         private static final String RETURN_ONLY_APP_ASSOCIATED_ROLES_IN_JWT_TOKEN =
                 "ReturnOnlyAppAssociatedRolesInJWTToken";

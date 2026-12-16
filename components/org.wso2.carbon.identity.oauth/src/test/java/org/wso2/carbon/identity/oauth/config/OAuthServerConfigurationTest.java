@@ -18,6 +18,8 @@
 
 package org.wso2.carbon.identity.oauth.config;
 
+import org.apache.axiom.om.OMElement;
+import org.apache.axiom.om.util.AXIOMUtil;
 import org.apache.commons.lang.ArrayUtils;
 import org.mockito.MockedStatic;
 import org.testng.Assert;
@@ -26,10 +28,12 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.core.util.IdentityConfigParser;
+import org.wso2.carbon.identity.core.util.IdentityCoreConstants;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -551,6 +555,51 @@ public class OAuthServerConfigurationTest {
         // The test identity.xml does not configure the count, so the code-level default applies.
         Assert.assertEquals(OAuthServerConfiguration.getInstance().getMaxClientSecretCount(), 2,
                 "The default maximum client secret count should be 2.");
+    }
+
+    @Test
+    public void testRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersionDefault() {
+
+        // The test identity.xml does not define the override element, so it must default to false.
+        Assert.assertTrue(OAuthServerConfiguration.getInstance()
+                .isRemoveUsernameFromIntrospectionResponseForAppTokensEnabled());
+        Assert.assertFalse(OAuthServerConfiguration.getInstance()
+                .isRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersionEnabled());
+    }
+
+    @DataProvider(name = "removeUsernameOverrideAppVersionConfigProvider")
+    public Object[][] removeUsernameOverrideAppVersionConfigProvider() {
+
+        return new Object[][]{
+                // Element value, expected result.
+                {"true", true},
+                {"TRUE", true},
+                {"false", false},
+                {"", false},
+                {"invalid", false},
+                {null, false}
+        };
+    }
+
+    @Test(dataProvider = "removeUsernameOverrideAppVersionConfigProvider")
+    public void testParseRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion(String elementValue,
+                                                                                              boolean expected)
+            throws Exception {
+
+        String overrideElement = elementValue == null ? "" :
+                "<RemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion>" + elementValue +
+                        "</RemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion>";
+        OMElement oauthElem = AXIOMUtil.stringToOM("<OAuth xmlns=\"" +
+                IdentityCoreConstants.IDENTITY_DEFAULT_NAMESPACE + "\">" + overrideElement + "</OAuth>");
+
+        OAuthServerConfiguration oAuthServerConfiguration = OAuthServerConfiguration.getInstance();
+        Method parseMethod = OAuthServerConfiguration.class.getDeclaredMethod(
+                "parseRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersion", OMElement.class);
+        parseMethod.setAccessible(true);
+        parseMethod.invoke(oAuthServerConfiguration, oauthElem);
+
+        Assert.assertEquals(oAuthServerConfiguration
+                .isRemoveUsernameFromIntrospectionResponseForAppTokensOverrideAppVersionEnabled(), expected);
     }
 
     private String fillURLPlaceholdersForTest(String url) {
