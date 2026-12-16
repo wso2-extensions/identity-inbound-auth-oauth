@@ -24,6 +24,8 @@ import org.apache.commons.logging.LogFactory;
 import org.owasp.encoder.Encode;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.core.AbstractAdmin;
+import org.wso2.carbon.identity.action.execution.api.constant.ActionExecutionError;
+import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionException;
 import org.wso2.carbon.identity.application.authentication.framework.exception.UserIdNotFoundException;
 import org.wso2.carbon.identity.base.IdentityException;
 import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
@@ -131,8 +133,8 @@ public class OAuth2Service extends AbstractAdmin {
                     .resultStatus(DiagnosticLog.ResultStatus.FAILED)
                     .logDetailLevel(DiagnosticLog.LogDetailLevel.APPLICATION);
             LoggerUtils.triggerDiagnosticLogEvent(diagnosticLogBuilder);
-            log.error("Error occurred when processing the authorization request. Returning an error back to client.",
-                    e);
+            logServerError("Error occurred when processing the authorization request. Returning an error back to " +
+                    "client.", e);
             OAuth2AuthorizeRespDTO authorizeRespDTO = new OAuth2AuthorizeRespDTO();
             authorizeRespDTO.setErrorCode(OAuth2ErrorCodes.SERVER_ERROR);
             authorizeRespDTO.setErrorMsg("Error occurred when processing the authorization " +
@@ -171,8 +173,8 @@ public class OAuth2Service extends AbstractAdmin {
                     .resultMessage("Error occurred when processing the authorization request.")
                     .resultStatus(DiagnosticLog.ResultStatus.FAILED)
                     .logDetailLevel(DiagnosticLog.LogDetailLevel.APPLICATION));
-            log.error("Error occurred when processing the authorization request. Returning an error back to client.",
-                    e);
+            logServerError("Error occurred when processing the authorization request. Returning an error back to " +
+                    "client.", e);
             OAuth2AuthorizeRespDTO authorizeRespDTO = new OAuth2AuthorizeRespDTO();
             authorizeRespDTO.setErrorCode(OAuth2ErrorCodes.SERVER_ERROR);
             authorizeRespDTO.setErrorMsg("Error occurred when processing the authorization " +
@@ -476,7 +478,7 @@ public class OAuth2Service extends AbstractAdmin {
             handleErrorMessage(tokenRespDTO, e.getMessage());
             return tokenRespDTO;
         } catch (Exception e) { // in case of an error, consider it as a system error
-            log.error("Error occurred while issuing the access token for Client ID : " +
+            logServerError("Error occurred while issuing the access token for Client ID : " +
                     tokenReqDTO.getClientId() + ", User ID " + (LoggerUtils.isLogMaskingEnable ?
                             LoggerUtils.getMaskedContent(tokenReqDTO.getResourceOwnerUsername()) :
                             tokenReqDTO.getResourceOwnerUsername()) +
@@ -1196,5 +1198,31 @@ public class OAuth2Service extends AbstractAdmin {
         }
         return validator;
     }
-}
 
+    /**
+     * Log a server error, unless it is a listed tenant action failure.
+     *
+     * @param message Log message.
+     * @param e       Error.
+     */
+    private void logServerError(String message, Exception e) {
+
+        if (!isTenantActionFailure(e)) {
+            log.error(message, e);
+        }
+    }
+
+    private static boolean isTenantActionFailure(Throwable e) {
+
+        // Only a failure of the action endpoint itself; other action execution failures are still logged.
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof ActionExecutionException && ActionExecutionError.ENDPOINT_FAILURE.equals(
+                    ((ActionExecutionException) cause).getErrorCode())) {
+                return LoggerUtils.isServerLogSkipped(LogConstants.TENANT_CONNECTION_ACTION);
+            }
+            cause = cause.getCause();
+        }
+        return false;
+    }
+}
