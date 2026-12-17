@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -55,6 +55,7 @@ import java.util.Set;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.powermock.api.mockito.PowerMockito.mock;
 import static org.powermock.api.mockito.PowerMockito.when;
 import static org.testng.Assert.assertEquals;
@@ -219,6 +220,154 @@ public class AccessTokenDAOImplTest extends PowerMockTestCase {
                         .stream()
                         .anyMatch(token -> EXPIRED_TOKEN_ID.equals(token.getTokenId())),
                 "Expired access token with active refresh token was returned.");
+    }
+
+    @Test
+    public void testLockAccessTokenForRefresh() throws Exception {
+
+        mockRefreshLockQueries();
+        insertAccessToken("lock_active_token_id", "lockUser1", "ACTIVE", "NONE");
+
+        assertTrue(accessTokenDAO.lockAccessTokenForRefresh("lock_active_token_id", "REFRESH_LOCK_1",
+                PRIMARY_USER_STORE), "Active token was not locked.");
+        assertTokenState("lock_active_token_id", "INACTIVE", "REFRESH_LOCK_1");
+
+        // A concurrent request with the same refresh token must not get the lock.
+        assertFalse(accessTokenDAO.lockAccessTokenForRefresh("lock_active_token_id", "REFRESH_LOCK_2",
+                PRIMARY_USER_STORE), "Already locked token was locked again.");
+        assertTokenState("lock_active_token_id", "INACTIVE", "REFRESH_LOCK_1");
+    }
+
+    @Test
+    public void testLockExpiredAccessTokenForRefresh() throws Exception {
+
+        mockRefreshLockQueries();
+        insertAccessToken("lock_expired_token_id", "lockUser2", "EXPIRED", "expired-state-id");
+
+        assertTrue(accessTokenDAO.lockAccessTokenForRefresh("lock_expired_token_id", "REFRESH_LOCK_1",
+                PRIMARY_USER_STORE), "Expired token was not locked.");
+        assertTokenState("lock_expired_token_id", "INACTIVE", "REFRESH_LOCK_1");
+    }
+
+    @Test
+    public void testLockAccessTokenForRefreshRejectedForInactiveOrMissingToken() throws Exception {
+
+        mockRefreshLockQueries();
+        insertAccessToken("lock_inactive_token_id", "lockUser3", "INACTIVE", "inactive-state-id");
+
+        assertFalse(accessTokenDAO.lockAccessTokenForRefresh("lock_inactive_token_id", "REFRESH_LOCK_1",
+                PRIMARY_USER_STORE), "Inactive token was locked.");
+        assertTokenState("lock_inactive_token_id", "INACTIVE", "inactive-state-id");
+        assertFalse(accessTokenDAO.lockAccessTokenForRefresh("missing_token_id", "REFRESH_LOCK_1",
+                PRIMARY_USER_STORE), "Missing token was locked.");
+    }
+
+    @Test
+    public void testUnlockAccessTokenForRefresh() throws Exception {
+
+        mockRefreshLockQueries();
+        insertAccessToken("unlock_token_id", "lockUser4", "ACTIVE", "NONE");
+        accessTokenDAO.lockAccessTokenForRefresh("unlock_token_id", "REFRESH_LOCK_1", PRIMARY_USER_STORE);
+
+        // A different lock id must not release the lock.
+        assertFalse(accessTokenDAO.unlockAccessTokenForRefresh("unlock_token_id", "REFRESH_LOCK_2", "ACTIVE", "NONE",
+                PRIMARY_USER_STORE), "Lock was released with a different lock id.");
+        assertTokenState("unlock_token_id", "INACTIVE", "REFRESH_LOCK_1");
+
+        assertTrue(accessTokenDAO.unlockAccessTokenForRefresh("unlock_token_id", "REFRESH_LOCK_1", "ACTIVE", "NONE",
+                PRIMARY_USER_STORE), "Lock was not released.");
+        assertTokenState("unlock_token_id", "ACTIVE", "NONE");
+
+        // The token can be locked again once released.
+        assertTrue(accessTokenDAO.lockAccessTokenForRefresh("unlock_token_id", "REFRESH_LOCK_3",
+                PRIMARY_USER_STORE), "Released token was not locked again.");
+    }
+
+    @Test
+    public void testUnlockAccessTokenForRefreshAfterTokenReplaced() throws Exception {
+
+        mockRefreshLockQueries();
+        insertAccessToken("replaced_token_id", "lockUser5", "ACTIVE", "NONE");
+        accessTokenDAO.lockAccessTokenForRefresh("replaced_token_id", "REFRESH_LOCK_1", PRIMARY_USER_STORE);
+        // The refresh grant persisted the new token, which moves the old token to INACTIVE with a new state id.
+        updateTokenState("replaced_token_id", "INACTIVE", "inactive-state-id");
+
+        assertFalse(accessTokenDAO.unlockAccessTokenForRefresh("replaced_token_id", "REFRESH_LOCK_1", "ACTIVE",
+                "NONE", PRIMARY_USER_STORE), "Replaced token was restored.");
+        assertTokenState("replaced_token_id", "INACTIVE", "inactive-state-id");
+    }
+
+    @Test
+    public void testUnlockAccessTokenForRefreshWhenNewerActiveTokenExists() throws Exception {
+
+        mockRefreshLockQueries();
+        insertAccessToken("locked_old_token_id", "lockUser6", "ACTIVE", "NONE");
+        accessTokenDAO.lockAccessTokenForRefresh("locked_old_token_id", "REFRESH_LOCK_1", PRIMARY_USER_STORE);
+        // Another grant issued a new active token for the same client, user and scope while the token was locked.
+        insertAccessToken("newer_token_id", "lockUser6", "ACTIVE", "NONE");
+
+        assertFalse(accessTokenDAO.unlockAccessTokenForRefresh("locked_old_token_id", "REFRESH_LOCK_1", "ACTIVE",
+                "NONE", PRIMARY_USER_STORE), "Token was restored while a newer active token exists.");
+        assertTokenState("locked_old_token_id", "INACTIVE", "REFRESH_LOCK_1");
+        assertTokenState("newer_token_id", "ACTIVE", "NONE");
+    }
+
+    private void mockRefreshLockQueries() throws Exception {
+
+        when(IdentityDatabaseUtil.getDBConnection(true)).thenAnswer(invocation -> DAOUtils.getConnection(DB_NAME));
+        when(OAuth2Util.getTokenPartitionedSqlByUserStore(eq(SQLQueries.LOCK_ACCESS_TOKEN_FOR_REFRESH),
+                anyString())).thenReturn(SQLQueries.LOCK_ACCESS_TOKEN_FOR_REFRESH);
+        when(OAuth2Util.getTokenPartitionedSqlByUserStore(eq(SQLQueries.UNLOCK_ACCESS_TOKEN_FOR_REFRESH),
+                anyString())).thenReturn(SQLQueries.UNLOCK_ACCESS_TOKEN_FOR_REFRESH);
+    }
+
+    private void insertAccessToken(String tokenId, String user, String tokenState, String tokenStateId)
+            throws SQLException {
+
+        String sql = "INSERT INTO IDN_OAUTH2_ACCESS_TOKEN (TOKEN_ID, ACCESS_TOKEN, REFRESH_TOKEN, CONSUMER_KEY_ID, " +
+                "AUTHZ_USER, TENANT_ID, USER_DOMAIN, USER_TYPE, GRANT_TYPE, TIME_CREATED, " +
+                "REFRESH_TOKEN_TIME_CREATED, VALIDITY_PERIOD, REFRESH_TOKEN_VALIDITY_PERIOD, TOKEN_SCOPE_HASH, " +
+                "TOKEN_STATE, TOKEN_STATE_ID, SUBJECT_IDENTIFIER, ACCESS_TOKEN_HASH, REFRESH_TOKEN_HASH, IDP_ID) " +
+                "VALUES (?, ?, ?, 1, ?, 1234, 'PRIMARY', 'APPLICATION_USER', 'refresh_token', NOW(), NOW(), " +
+                "3600000, 86400000, 'token_scope_hash', ?, ?, ?, ?, ?, 1)";
+        try (Connection dbConnection = DAOUtils.getConnection(DB_NAME);
+             PreparedStatement statement = dbConnection.prepareStatement(sql)) {
+            statement.setString(1, tokenId);
+            statement.setString(2, tokenId + "_access_token");
+            statement.setString(3, tokenId + "_refresh_token");
+            statement.setString(4, user);
+            statement.setString(5, tokenState);
+            statement.setString(6, tokenStateId);
+            statement.setString(7, user);
+            statement.setString(8, tokenId + "_access_token_hash");
+            statement.setString(9, tokenId + "_refresh_token_hash");
+            statement.executeUpdate();
+        }
+    }
+
+    private void updateTokenState(String tokenId, String tokenState, String tokenStateId) throws SQLException {
+
+        try (Connection dbConnection = DAOUtils.getConnection(DB_NAME);
+             PreparedStatement statement = dbConnection.prepareStatement(SQLQueries.UPDATE_TOKEN_STATE)) {
+            statement.setString(1, tokenState);
+            statement.setString(2, tokenStateId);
+            statement.setString(3, tokenId);
+            statement.executeUpdate();
+        }
+    }
+
+    private void assertTokenState(String tokenId, String expectedState, String expectedStateId) throws SQLException {
+
+        try (Connection dbConnection = DAOUtils.getConnection(DB_NAME);
+             PreparedStatement statement = dbConnection.prepareStatement(
+                     "SELECT TOKEN_STATE, TOKEN_STATE_ID FROM IDN_OAUTH2_ACCESS_TOKEN WHERE TOKEN_ID = ?")) {
+            statement.setString(1, tokenId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                assertTrue(resultSet.next(), "Token not found: " + tokenId);
+                assertEquals(resultSet.getString(1), expectedState);
+                assertEquals(resultSet.getString(2), expectedStateId);
+            }
+        }
     }
 
     @AfterMethod

@@ -1,21 +1,19 @@
 /*
+ * Copyright (c) 2017-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *   Copyright (c) 2017, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *   WSO2 Inc. licenses this file to you under the Apache License,
- *   Version 2.0 (the "License"); you may not use this file except
- *   in compliance with the License.
- *   You may obtain a copy of the License at
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- *   Unless required by applicable law or agreed to in writing,
- *   software distributed under the License is distributed on an
- *   "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- *   KIND, either express or implied.  See the License for the
- *   specific language governing permissions and limitations
- *   under the License.
- * /
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package org.wso2.carbon.identity.oauth2.dao;
@@ -1258,6 +1256,79 @@ public class AccessTokenDAOImpl extends AbstractOAuthDAO implements AccessTokenD
                 OAuth2TokenUtil.postUpdateAccessToken(tokenId, tokenState, true);
             }
         }
+    }
+
+    @Override
+    public boolean lockAccessTokenForRefresh(String tokenId, String lockId, String userStoreDomain)
+            throws IdentityOAuth2Exception {
+
+        if (log.isDebugEnabled()) {
+            log.debug("Locking access token with id: " + tokenId + " for a refresh grant request.");
+        }
+        String sql = OAuth2Util.getTokenPartitionedSqlByUserStore(SQLQueries.LOCK_ACCESS_TOKEN_FOR_REFRESH,
+                userStoreDomain);
+        try (Connection connection = IdentityDatabaseUtil.getDBConnection(true)) {
+            try (PreparedStatement prepStmt = connection.prepareStatement(sql)) {
+                prepStmt.setString(1, OAuthConstants.TokenStates.TOKEN_STATE_INACTIVE);
+                prepStmt.setString(2, lockId);
+                prepStmt.setString(3, tokenId);
+                int updatedRows = prepStmt.executeUpdate();
+                IdentityDatabaseUtil.commitTransaction(connection);
+                return updatedRows > 0;
+            } catch (SQLException e) {
+                IdentityDatabaseUtil.rollbackTransaction(connection);
+                throw new IdentityOAuth2Exception("Error while locking access token with ID: " + tokenId +
+                        " for a refresh grant request.", e);
+            }
+        } catch (SQLException e) {
+            throw new IdentityOAuth2Exception("Error while closing connection after locking access token with ID: "
+                    + tokenId, e);
+        }
+    }
+
+    @Override
+    public boolean unlockAccessTokenForRefresh(String tokenId, String lockId, String tokenState, String tokenStateId,
+                                               String userStoreDomain) throws IdentityOAuth2Exception {
+
+        if (log.isDebugEnabled()) {
+            log.debug("Releasing the refresh grant lock of access token with id: " + tokenId + ". Restoring state: "
+                    + tokenState);
+        }
+        String sql = OAuth2Util.getTokenPartitionedSqlByUserStore(SQLQueries.UNLOCK_ACCESS_TOKEN_FOR_REFRESH,
+                userStoreDomain);
+        try (Connection connection = IdentityDatabaseUtil.getDBConnection(true)) {
+            try (PreparedStatement prepStmt = connection.prepareStatement(sql)) {
+                prepStmt.setString(1, tokenState);
+                prepStmt.setString(2, tokenStateId);
+                prepStmt.setString(3, tokenId);
+                prepStmt.setString(4, OAuthConstants.TokenStates.TOKEN_STATE_INACTIVE);
+                prepStmt.setString(5, lockId);
+                int updatedRows = prepStmt.executeUpdate();
+                IdentityDatabaseUtil.commitTransaction(connection);
+                return updatedRows > 0;
+            } catch (SQLException e) {
+                IdentityDatabaseUtil.rollbackTransaction(connection);
+                if (isUniqueConstraintViolation(e)) {
+                    // A newer token for the same client, user and scope was issued while this one was locked.
+                    // Keep this token inactive, the user already holds the newer token.
+                    log.warn("Access token with ID: " + tokenId + " was not restored to state: " + tokenState +
+                            " after a failed refresh grant request, because a newer token with the same client, " +
+                            "user and scope exists.");
+                    return false;
+                }
+                throw new IdentityOAuth2Exception("Error while releasing the refresh grant lock of access token " +
+                        "with ID: " + tokenId, e);
+            }
+        } catch (SQLException e) {
+            throw new IdentityOAuth2Exception("Error while closing connection after releasing the refresh grant " +
+                    "lock of access token with ID: " + tokenId, e);
+        }
+    }
+
+    private boolean isUniqueConstraintViolation(SQLException e) {
+
+        return e instanceof SQLIntegrityConstraintViolationException
+                || (e.getSQLState() != null && e.getSQLState().startsWith("23"));
     }
 
     private boolean isPreviousTokenConsented(Connection connection, String tokenId)
