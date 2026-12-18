@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2017-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -947,6 +947,77 @@ public class OAuth2UtilTest {
 
         assertEquals(OAuth2Util.buildCacheKeyStringForTokenWithUserId(clientId, scope, authorizedUser,
                 authenticatedIDP, tokenBindingReference), expected);
+    }
+
+    @DataProvider(name = "cacheKeyUserTypeProvider")
+    public Object[][] cacheKeyUserTypeProvider() {
+
+        return new Object[][]{
+                {OAuthConstants.UserType.APPLICATION, ":" + OAuthConstants.UserType.APPLICATION},
+                {OAuthConstants.UserType.APPLICATION_USER, ":" + OAuthConstants.UserType.APPLICATION_USER},
+                // Tokens of every user type are cached against separate keys.
+                {"CUSTOM_USER_TYPE", ":CUSTOM_USER_TYPE"},
+                {null, ""},
+                {"", ""}
+        };
+    }
+
+    @Test(dataProvider = "cacheKeyUserTypeProvider")
+    public void testBuildCacheKeyStringForTokenWithUserIdOrgIdAndUserType(String userType, String expectedSuffix) {
+
+        String userId = "testUserId";
+        String scope = "testScope";
+        String authenticatedIDP = "testAuthenticatedIDP";
+        String tokenBindingReference = "testTokenBindingReference";
+        String authorizedOrganization = "testOrganization";
+        String keyWithoutUserType = OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(clientId, scope, userId,
+                authenticatedIDP, tokenBindingReference, authorizedOrganization);
+
+        assertEquals(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(clientId, scope, userId, authenticatedIDP,
+                tokenBindingReference, authorizedOrganization, userType), keyWithoutUserType + expectedSuffix);
+    }
+
+    @Test(dataProvider = "cacheKeyUserTypeProvider")
+    public void testBuildCacheKeyStringForTokenWithUsernameAndUserType(String userType, String expectedSuffix) {
+
+        try (MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class);
+             MockedStatic<FrameworkUtils> frameworkUtils = mockStatic(FrameworkUtils.class)) {
+            String authorizedUser = "testAuthzUser";
+            String scope = "testScope";
+            String authenticatedIDP = "testAuthenticatedIDP";
+            String tokenBindingReference = "testTokenBindingReference";
+            String userId = "4d458e40-afa4-466f-b668-b01cfbfba827";
+            identityUtil.when(() -> IdentityUtil.extractDomainFromName(anyString())).thenCallRealMethod();
+            identityUtil.when(
+                    IdentityUtil::getPrimaryDomainName).thenReturn(UserCoreConstants.PRIMARY_DEFAULT_DOMAIN_NAME);
+            frameworkUtils.when(() -> FrameworkUtils.resolveUserIdFromUsername(anyInt(), anyString(), anyString()))
+                    .thenReturn(userId);
+
+            // The username is resolved to the user id, hence the keys are the ones the tokens are cached against.
+            assertEquals(OAuth2Util.buildCacheKeyStringForTokenWithUserType(clientId, scope, authorizedUser,
+                    authenticatedIDP, userType), OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(clientId,
+                    scope, userId, authenticatedIDP, userType));
+            assertEquals(OAuth2Util.buildCacheKeyStringForTokenWithUserType(clientId, scope, authorizedUser,
+                    userType), OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(clientId, scope, userId,
+                    userType));
+            assertEquals(OAuth2Util.buildCacheKeyStringForToken(clientId, scope, authorizedUser, authenticatedIDP,
+                    tokenBindingReference, userType), clientId + ":" + userId + ":" + scope + ":" + authenticatedIDP
+                    + ":" + tokenBindingReference + expectedSuffix);
+        }
+    }
+
+    @Test(dataProvider = "cacheKeyUserTypeProvider")
+    public void testBuildCacheKeyStringForTokenWithUserIdAndUserType(String userType, String expectedSuffix) {
+
+        String userId = "testUserId";
+        String scope = "testScope";
+        String authenticatedIDP = "testAuthenticatedIDP";
+
+        assertEquals(OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(clientId, scope, userId,
+                authenticatedIDP, userType), OAuth2Util.buildCacheKeyStringForTokenWithUserId(clientId, scope, userId,
+                authenticatedIDP) + expectedSuffix);
+        assertEquals(OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(clientId, scope, userId, userType),
+                clientId + ":" + userId + ":" + scope + expectedSuffix);
     }
 
     @Test

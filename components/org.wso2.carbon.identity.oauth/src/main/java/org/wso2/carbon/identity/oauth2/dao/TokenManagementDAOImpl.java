@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2017-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -85,6 +85,7 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
     private static final String UTC = "UTC";
     private boolean isHashDisabled = OAuth2Util.isHashDisabled();
     private static final String CONSENTED_TOKEN_COLUMN_NAME = "CONSENTED_TOKEN";
+    private static final String USER_TYPE_COLUMN_NAME = "USER_TYPE";
 
     private static final String IDN_OAUTH2_ACCESS_TOKEN = "IDN_OAUTH2_ACCESS_TOKEN";
 
@@ -205,6 +206,7 @@ public class TokenManagementDAOImpl extends AbstractOAuthDAO implements TokenMan
                     if (StringUtils.isNotEmpty(consentedToken)) {
                         validationDataDO.setConsented(Boolean.parseBoolean(consentedToken));
                     }
+                    validationDataDO.setUserType(resultSet.getString(resultSet.findColumn(USER_TYPE_COLUMN_NAME)));
                     // For B2B users, the users tenant domain and user resident organization should be properly set.
                     if (!OAuthConstants.AuthorizedOrganization.NONE.equals(authorizedOrganization)) {
                         user.setAccessingOrganization(authorizedOrganization);

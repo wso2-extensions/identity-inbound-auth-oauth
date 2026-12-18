@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2013, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2013-2026, WSO2 LLC. (http://www.wso2.com).
  *
- * WSO2 Inc. licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -66,7 +66,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.wso2.carbon.identity.oauth.common.OAuthConstants.TokenBindings.NONE;
-import static org.wso2.carbon.identity.oauth2.util.OAuth2Util.buildCacheKeyStringForTokenWithUserId;
 import static org.wso2.carbon.identity.oauth2.util.OAuth2Util.getTimeToExpire;
 import static org.wso2.carbon.identity.oauth2.util.OAuth2Util.validatePKCE;
 import static org.wso2.carbon.identity.openidconnect.OIDCConstants.CODE_ID;
@@ -439,18 +438,6 @@ public class AuthorizationCodeGrantHandler extends AbstractAuthorizationGrantHan
         }
     }
 
-    private String buildCacheKeyForToken(String clientId, AuthzCodeDO authzCodeDO) throws IdentityOAuth2Exception {
-
-        String scope = OAuth2Util.buildScopeString(authzCodeDO.getScope());
-        try {
-            return buildCacheKeyStringForTokenWithUserId(clientId, scope, authzCodeDO.getAuthorizedUser().getUserId(),
-                    authzCodeDO.getAuthorizedUser().getFederatedIdPName(), authzCodeDO.getTokenBindingReference());
-        } catch (UserIdNotFoundException e) {
-            throw new IdentityOAuth2Exception("User id not available for user: "
-                    + authzCodeDO.getAuthorizedUser().getLoggableUserId(), e);
-        }
-    }
-
     /**
      * Checks whether the retrieved authorization data is invalid, inactive or expired.
      * Returns true otherwise
@@ -527,8 +514,17 @@ public class AuthorizationCodeGrantHandler extends AbstractAuthorizationGrantHan
     private void clearTokenCache(AuthzCodeDO authzCodeBean, String clientId) throws IdentityOAuth2Exception {
 
         if (cacheEnabled) {
-            String cacheKeyString = buildCacheKeyForToken(clientId, authzCodeBean);
-            OAuthCache.getInstance().clearCacheEntry(new OAuthCacheKey(cacheKeyString));
+            try {
+                authzCodeBean.getAuthorizedUser().getUserId();
+            } catch (UserIdNotFoundException e) {
+                throw new IdentityOAuth2Exception("User id not available for user: "
+                        + authzCodeBean.getAuthorizedUser().getLoggableUserId(), e);
+            }
+            // The token issued for the code is cached against the key of its user type, which is not known here,
+            // hence the entries of all user types are removed.
+            OAuthUtil.clearOAuthCacheWithUserType(clientId, authzCodeBean.getAuthorizedUser(),
+                    OAuth2Util.buildScopeString(authzCodeBean.getScope()), authzCodeBean.getTokenBindingReference(),
+                    OAuthConstants.AuthorizedOrganization.NONE, null);
             if (log.isDebugEnabled()) {
                 log.debug("Removed token from cache for user : " + authzCodeBean.getAuthorizedUser().toString() +
                         ", for client : " + clientId);
@@ -736,10 +732,11 @@ public class AuthorizationCodeGrantHandler extends AbstractAuthorizationGrantHan
                 tokenBindingReference = accessTokenDO.getTokenBinding().getBindingReference();
             }
 
-            OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                    OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference);
-            OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                    OAuth2Util.buildScopeString(accessTokenDO.getScope()));
+            OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
+                    OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference,
+                    accessTokenDO.getTokenType());
+            OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
+                    OAuth2Util.buildScopeString(accessTokenDO.getScope()), accessTokenDO.getTokenType());
             OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser());
             OAuthUtil.clearOAuthCache(accessTokenDO.getAccessToken());
 

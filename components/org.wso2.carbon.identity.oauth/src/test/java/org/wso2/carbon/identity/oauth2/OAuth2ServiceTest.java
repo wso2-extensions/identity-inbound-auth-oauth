@@ -96,7 +96,9 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -640,6 +642,7 @@ public class OAuth2ServiceTest {
             refreshTokenValidationDataDO.setScope(new String[]{"test"});
             refreshTokenValidationDataDO.setRefreshTokenState(tokenState);
             refreshTokenValidationDataDO.setTokenBindingReference("dummyReference");
+            refreshTokenValidationDataDO.setUserType(OAuthConstants.UserType.APPLICATION_USER);
 
             OAuthTokenPersistenceFactory oAuthTokenPersistenceFactory = OAuthTokenPersistenceFactory.getInstance();
             TokenManagementDAOImpl mockTokenManagementDAOImpl = mock(TokenManagementDAOImpl.class);
@@ -658,6 +661,13 @@ public class OAuth2ServiceTest {
             oAuthClientAuthnContext.setErrorCode("dummyErrorCode");
             revokeRequestDTO.setOauthClientAuthnContext(oAuthClientAuthnContext);
             assertFalse(oAuth2Service.revokeTokenByOAuthClient(revokeRequestDTO).isError());
+            if (GrantType.REFRESH_TOKEN.toString().equals(grantType) &&
+                    OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE.equals(tokenState)) {
+                // The cache entry of the user type of the revoked token is cleared.
+                oAuthUtil.verify(() -> OAuthUtil.clearOAuthCacheWithUserType(eq("testConsumerKey"),
+                        eq(authenticatedUser), any(), eq("dummyReference"),
+                        eq(OAuthConstants.UserType.APPLICATION_USER)));
+            }
         }
     }
 
@@ -674,6 +684,7 @@ public class OAuth2ServiceTest {
             TokenBinding tokenBinding = new TokenBinding();
             tokenBinding.setBindingReference("dummyReference");
             accessTokenDO.setTokenBinding(tokenBinding);
+            accessTokenDO.setTokenType(OAuthConstants.UserType.APPLICATION_USER);
             when(OAuth2Util.findAccessToken(anyString(), anyBoolean())).thenReturn(accessTokenDO);
 
             OAuthTokenPersistenceFactory oAuthTokenPersistenceFactory = OAuthTokenPersistenceFactory.getInstance();
@@ -690,6 +701,11 @@ public class OAuth2ServiceTest {
             OAuthRevocationRequestDTO revokeRequestDTO = getOAuthRevocationRequestDTO();
             oAuth2Service.revokeTokenByOAuthClient(revokeRequestDTO);
             assertFalse(oAuth2Service.revokeTokenByOAuthClient(revokeRequestDTO).isError());
+            // The cache entries of the user type of the revoked token are cleared.
+            oAuthUtil.verify(() -> OAuthUtil.clearOAuthCacheWithUserType(any(), eq(accessTokenDO.getAuthzUser()),
+                    any(), eq("dummyReference"), eq(OAuthConstants.UserType.APPLICATION_USER)), atLeastOnce());
+            oAuthUtil.verify(() -> OAuthUtil.clearOAuthCacheWithUserType(any(), eq(accessTokenDO.getAuthzUser()),
+                    any(), eq(OAuthConstants.UserType.APPLICATION_USER)), atLeastOnce());
         }
     }
 

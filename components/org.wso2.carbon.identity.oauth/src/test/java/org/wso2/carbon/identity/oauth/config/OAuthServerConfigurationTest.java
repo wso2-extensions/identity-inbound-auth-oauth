@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2017-2024, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2017-2026, WSO2 LLC. (http://www.wso2.com).
  *
- * WSO2 Inc. licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -27,10 +27,15 @@ import org.testng.annotations.Test;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.core.util.IdentityConfigParser;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
+import org.wso2.carbon.identity.oauth.common.OAuthConstants;
+import org.wso2.carbon.identity.oauth2.token.handlers.grant.AuthorizationGrantHandler;
+import org.wso2.carbon.identity.oauth2.token.handlers.grant.custom.CustomUserTypeGrantHandler;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -130,6 +135,32 @@ public class OAuthServerConfigurationTest {
                         .getClass().getName(),
                 "org.wso2.carbon.identity.oauth.config.OAuthCallbackHandlerMetaData",
                 "Wrong class type set for metadata class path");
+    }
+
+    @Test
+    public void testTokenUserTypes() throws Exception {
+
+        try (MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class)) {
+            identityUtil.when(IdentityUtil::getIdentityConfigDirPath).thenCallRealMethod();
+            OAuthServerConfiguration oAuthServerConfiguration = OAuthServerConfiguration.getInstance();
+            Map<String, AuthorizationGrantHandler> grantHandlers = new HashMap<>();
+            grantHandlers.put("custom", new CustomUserTypeGrantHandler());
+            Field supportedGrantTypes = OAuthServerConfiguration.class.getDeclaredField("supportedGrantTypes");
+            supportedGrantTypes.setAccessible(true);
+            supportedGrantTypes.set(oAuthServerConfiguration, grantHandlers);
+
+            // The user types of the grant handlers are resolved, along with the user types issued by the product.
+            Assert.assertEquals(oAuthServerConfiguration.getTokenUserTypes(), new HashSet<>(Arrays.asList(
+                    OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER,
+                    CustomUserTypeGrantHandler.CUSTOM_USER_TYPE)));
+
+            // A user type a grant handler decides per token request is added when it issues a token.
+            oAuthServerConfiguration.addTokenUserType("RUNTIME_USER_TYPE");
+            oAuthServerConfiguration.addTokenUserType(" ");
+            Assert.assertEquals(oAuthServerConfiguration.getTokenUserTypes(), new HashSet<>(Arrays.asList(
+                    OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER,
+                    CustomUserTypeGrantHandler.CUSTOM_USER_TYPE, "RUNTIME_USER_TYPE")));
+        }
     }
 
     @Test

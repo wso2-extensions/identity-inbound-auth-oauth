@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015-2025, WSO2 LLC. (http://www.wso2.org).
+ * Copyright (c) 2015-2026, WSO2 LLC. (http://www.wso2.org).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -573,10 +573,11 @@ public class OAuthApplicationMgtListener extends AbstractApplicationMgtListener 
                     tokenBindingReference = accessTokenDo.getTokenBinding().getBindingReference();
                 }
                 // Remove access token from OAuthCache.
-                OAuthUtil.clearOAuthCache(accessTokenDo.getConsumerKey(), accessTokenDo.getAuthzUser(),
-                        OAuth2Util.buildScopeString(accessTokenDo.getScope()), tokenBindingReference);
-                OAuthUtil.clearOAuthCache(accessTokenDo.getConsumerKey(), accessTokenDo.getAuthzUser(),
-                        OAuth2Util.buildScopeString(accessTokenDo.getScope()));
+                OAuthUtil.clearOAuthCacheWithUserType(accessTokenDo.getConsumerKey(), accessTokenDo.getAuthzUser(),
+                        OAuth2Util.buildScopeString(accessTokenDo.getScope()), tokenBindingReference,
+                        accessTokenDo.getTokenType());
+                OAuthUtil.clearOAuthCacheWithUserType(accessTokenDo.getConsumerKey(), accessTokenDo.getAuthzUser(),
+                        OAuth2Util.buildScopeString(accessTokenDo.getScope()), accessTokenDo.getTokenType());
                 OAuthUtil.clearOAuthCache(accessTokenDo.getConsumerKey(), accessTokenDo.getAuthzUser());
                 OAuthUtil.clearOAuthCache(accessTokenDo);
             }
