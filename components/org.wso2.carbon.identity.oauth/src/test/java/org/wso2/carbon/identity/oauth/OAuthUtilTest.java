@@ -614,6 +614,58 @@ public class OAuthUtilTest {
     }
 
     @Test
+    public void testClearOAuthCacheForUserClearsKeysOfEarlierVersions() {
+
+        String consumerKey = "consumer-key";
+        String scope = "scope";
+        String binding = "binding-reference";
+        String customUserType = "CUSTOM_USER_TYPE";
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setUserId("user-id");
+        authenticatedUser.setUserName("user");
+        authenticatedUser.setUserStoreDomain("PRIMARY");
+        authenticatedUser.setTenantDomain(CARBON_TENANT_DOMAIN);
+
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedIDP(any(AuthenticatedUser.class))).thenReturn(LOCAL_IDP);
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserId(any(), any(), any(), any(), any()))
+                .thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any())).thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any(), any())).thenCallRealMethod();
+
+        // The keys built by OAuth2Util.buildCacheKeyStringForToken(..., binding, userType) of earlier versions, which
+        // do not have the authorized organization.
+        String legacyKey = OAuth2Util.buildCacheKeyStringForTokenWithUserId(consumerKey, scope, "user-id", LOCAL_IDP,
+                binding);
+        OAuthCacheKey customUserTypeCacheKey = new OAuthCacheKey(legacyKey + ":" + customUserType);
+        OAuthCacheKey untypedCacheKey = new OAuthCacheKey(legacyKey);
+        OAuthCacheKey applicationCacheKey = new OAuthCacheKey(legacyKey + ":" + OAuthConstants.UserType.APPLICATION);
+        OAuthCache oAuthCache = OAuthCache.getInstance();
+        try {
+            getOAuthCache(customUserTypeCacheKey);
+            getOAuthCache(untypedCacheKey);
+            getOAuthCache(applicationCacheKey);
+
+            OAuthUtil.clearOAuthCache(consumerKey, (User) authenticatedUser, scope, binding, customUserType);
+
+            assertNull(oAuthCache.getValueFromCache(customUserTypeCacheKey),
+                    "Should clear the cached value of the user type, cached against the key of earlier versions.");
+            assertNull(oAuthCache.getValueFromCache(untypedCacheKey),
+                    "Should clear the cached value without a user type, cached against the key of earlier versions.");
+            assertNotNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                    "Should not clear the cached value of another user type.");
+
+            // A blank user type clears the entries of all user types.
+            OAuthUtil.clearOAuthCache(consumerKey, (User) authenticatedUser, scope, binding, null);
+            assertNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                    "Should clear the cached values of all user types for a blank user type.");
+        } finally {
+            oAuthCache.clear(-1234);
+        }
+    }
+
+    @Test
     public void testClearOAuthCacheTakesLastArgumentAsOrganizationOrUserType() {
 
         String consumerKey = "consumer-key";

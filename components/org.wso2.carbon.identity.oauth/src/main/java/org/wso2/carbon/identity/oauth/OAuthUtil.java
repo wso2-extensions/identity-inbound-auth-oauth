@@ -428,6 +428,25 @@ public final class OAuthUtil {
         AuthenticatedUser authenticatedUser = authorizedUser instanceof AuthenticatedUser ?
                 (AuthenticatedUser) authorizedUser : new AuthenticatedUser(authorizedUser);
         clearOAuthCacheWithUserType(consumerKey, authenticatedUser, scope, tokenBindingReference, userType);
+
+        // Also clear the keys without the authorized organization, built by
+        // OAuth2Util.buildCacheKeyStringForToken(String, String, String, String, String, String) of earlier versions.
+        String userId;
+        try {
+            userId = authenticatedUser.getUserId();
+        } catch (UserIdNotFoundException e) {
+            LOG.error("User id cannot be found for user: " + authenticatedUser.getLoggableMaskedUserId());
+            return;
+        }
+        String cacheKeyString = OAuth2Util.buildCacheKeyStringForTokenWithUserId(consumerKey, scope, userId,
+                OAuth2Util.getAuthenticatedIDP(authenticatedUser), tokenBindingReference);
+        String tenantDomain = authenticatedUser.getTenantDomain();
+        clearOAuthCacheByTenant(cacheKeyString, tenantDomain);
+        Collection<String> userTypes = StringUtils.isNotBlank(userType) ? Collections.singleton(userType) :
+                OAuth2Util.getTokenUserTypes();
+        for (String tokenUserType : userTypes) {
+            clearOAuthCacheByTenant(cacheKeyString + ":" + tokenUserType, tenantDomain);
+        }
     }
 
     /**
