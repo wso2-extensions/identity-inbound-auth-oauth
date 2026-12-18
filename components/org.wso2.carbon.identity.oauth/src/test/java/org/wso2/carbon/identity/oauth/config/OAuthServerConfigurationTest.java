@@ -514,6 +514,12 @@ public class OAuthServerConfigurationTest {
     }
 
     @Test
+    public void testIsAppScopeValidatorsForRefreshGrantEnabled() throws Exception {
+
+        Assert.assertTrue(OAuthServerConfiguration.getInstance().isAppScopeValidatorsForRefreshGrantEnabled());
+    }
+
+    @Test
     public void testParseReturnOnlyApplicationAssociatedRoleClaimInJWT() {
 
         Assert.assertFalse(OAuthServerConfiguration.getInstance()
