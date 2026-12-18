@@ -28,7 +28,6 @@ import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.core.util.IdentityConfigParser;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.common.OAuthConstants;
-import org.wso2.carbon.identity.oauth2.token.handlers.grant.AuthorizationGrantHandler;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.custom.CustomUserTypeGrantHandler;
 
 import java.io.File;
@@ -143,24 +142,43 @@ public class OAuthServerConfigurationTest {
         try (MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class)) {
             identityUtil.when(IdentityUtil::getIdentityConfigDirPath).thenCallRealMethod();
             OAuthServerConfiguration oAuthServerConfiguration = OAuthServerConfiguration.getInstance();
-            Map<String, AuthorizationGrantHandler> grantHandlers = new HashMap<>();
-            grantHandlers.put("custom", new CustomUserTypeGrantHandler());
-            Field supportedGrantTypes = OAuthServerConfiguration.class.getDeclaredField("supportedGrantTypes");
-            supportedGrantTypes.setAccessible(true);
-            supportedGrantTypes.set(oAuthServerConfiguration, grantHandlers);
+            // Load only the custom grant handler, so that its user type is resolved when it is loaded.
+            Map<String, String> grantHandlerClassNames = new HashMap<>();
+            grantHandlerClassNames.put("custom", CustomUserTypeGrantHandler.class.getName());
+            Object originalGrantHandlerClassNames = setField(oAuthServerConfiguration,
+                    "supportedGrantTypeClassNames", grantHandlerClassNames);
+            Object originalGrantHandlers = setField(oAuthServerConfiguration, "supportedGrantTypes", null);
+            Object originalTokenUserTypes = setField(oAuthServerConfiguration, "tokenUserTypes", null);
+            try {
+                // The user types of the grant handlers are resolved, along with the user types issued by the product.
+                Assert.assertEquals(oAuthServerConfiguration.getTokenUserTypes(), new HashSet<>(Arrays.asList(
+                        OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER,
+                        CustomUserTypeGrantHandler.CUSTOM_USER_TYPE)));
+                Assert.assertTrue(oAuthServerConfiguration.getSupportedGrantTypes().get("custom")
+                        instanceof CustomUserTypeGrantHandler);
 
-            // The user types of the grant handlers are resolved, along with the user types issued by the product.
-            Assert.assertEquals(oAuthServerConfiguration.getTokenUserTypes(), new HashSet<>(Arrays.asList(
-                    OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER,
-                    CustomUserTypeGrantHandler.CUSTOM_USER_TYPE)));
-
-            // A user type a grant handler decides per token request is added when it issues a token.
-            oAuthServerConfiguration.addTokenUserType("RUNTIME_USER_TYPE");
-            oAuthServerConfiguration.addTokenUserType(" ");
-            Assert.assertEquals(oAuthServerConfiguration.getTokenUserTypes(), new HashSet<>(Arrays.asList(
-                    OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER,
-                    CustomUserTypeGrantHandler.CUSTOM_USER_TYPE, "RUNTIME_USER_TYPE")));
+                // A user type a grant handler decides per token request is added when it issues a token.
+                oAuthServerConfiguration.addTokenUserType("RUNTIME_USER_TYPE");
+                oAuthServerConfiguration.addTokenUserType(" ");
+                Assert.assertEquals(oAuthServerConfiguration.getTokenUserTypes(), new HashSet<>(Arrays.asList(
+                        OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER,
+                        CustomUserTypeGrantHandler.CUSTOM_USER_TYPE, "RUNTIME_USER_TYPE")));
+            } finally {
+                setField(oAuthServerConfiguration, "supportedGrantTypeClassNames", originalGrantHandlerClassNames);
+                setField(oAuthServerConfiguration, "supportedGrantTypes", originalGrantHandlers);
+                setField(oAuthServerConfiguration, "tokenUserTypes", originalTokenUserTypes);
+            }
         }
+    }
+
+    private static Object setField(OAuthServerConfiguration oAuthServerConfiguration, String fieldName, Object value)
+            throws Exception {
+
+        Field field = OAuthServerConfiguration.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        Object originalValue = field.get(oAuthServerConfiguration);
+        field.set(oAuthServerConfiguration, value);
+        return originalValue;
     }
 
     @Test

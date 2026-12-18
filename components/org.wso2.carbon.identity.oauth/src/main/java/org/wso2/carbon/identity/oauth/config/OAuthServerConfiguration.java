@@ -211,7 +211,7 @@ public class OAuthServerConfiguration {
     private Set<String> userConsentEnabledGrantTypes = new HashSet<>();
     private Map<String, AuthorizationGrantHandler> supportedGrantTypes;
     // User types of the tokens issued by the supported grant handlers.
-    private volatile Set<String> tokenUserTypes;
+    private Set<String> tokenUserTypes;
     private Map<String, RequestObjectBuilder> requestObjectBuilder;
     private Map<String, String> supportedGrantTypeValidatorNames = new HashMap<>();
     private Map<String, Class<? extends OAuthValidator<HttpServletRequest>>> supportedGrantTypeValidators;
@@ -1405,15 +1405,7 @@ public class OAuthServerConfiguration {
 
         if (tokenUserTypes == null) {
             // The user types are resolved when the grant handlers are loaded.
-            Map<String, AuthorizationGrantHandler> grantHandlers = getSupportedGrantTypes();
-            synchronized (this) {
-                if (tokenUserTypes == null) {
-                    Set<String> tokenUserTypesTemp = ConcurrentHashMap.newKeySet();
-                    tokenUserTypesTemp.addAll(GrantHandlerUserTypeResolver.getTokenUserTypes(
-                            grantHandlers != null ? grantHandlers.values() : Collections.emptyList()));
-                    tokenUserTypes = tokenUserTypesTemp;
-                }
-            }
+            getSupportedGrantTypes();
         }
         return tokenUserTypes;
     }
