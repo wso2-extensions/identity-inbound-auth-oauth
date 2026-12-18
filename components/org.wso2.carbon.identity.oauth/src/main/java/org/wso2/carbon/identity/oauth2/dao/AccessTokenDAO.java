@@ -1,21 +1,19 @@
 /*
+ * Copyright (c) 2017-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *   Copyright (c) 2017, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *   WSO2 Inc. licenses this file to you under the Apache License,
- *   Version 2.0 (the "License"); you may not use this file except
- *   in compliance with the License.
- *   You may obtain a copy of the License at
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- *   Unless required by applicable law or agreed to in writing,
- *   software distributed under the License is distributed on an
- *   "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- *   KIND, either express or implied.  See the License for the
- *   specific language governing permissions and limitations
- *   under the License.
- * /
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package org.wso2.carbon.identity.oauth2.dao;
@@ -302,5 +300,42 @@ public interface AccessTokenDAO {
      */
     default void updateTokenIsConsented(String tokenId, boolean isConsentedGrant)
             throws IdentityOAuth2Exception {
+    }
+
+    /**
+     * Lock an access token for a refresh grant request. The token is moved to the INACTIVE state with the given
+     * lock id as its token state id, only if it is still ACTIVE or EXPIRED. Only one request can lock a token, so
+     * concurrent refresh grant requests with the same refresh token cannot both continue.
+     *
+     * @param tokenId         ID of the access token issued with the refresh token.
+     * @param lockId          Token state id that identifies this lock.
+     * @param userStoreDomain User store domain used for access token partitioning.
+     * @return True if the token was locked by this call, false if it was not ACTIVE or EXPIRED.
+     * @throws IdentityOAuth2Exception If an error occurred while locking the token.
+     */
+    default boolean lockAccessTokenForRefresh(String tokenId, String lockId, String userStoreDomain)
+            throws IdentityOAuth2Exception {
+
+        return true;
+    }
+
+    /**
+     * Release a lock taken with {@link #lockAccessTokenForRefresh(String, String, String)} by restoring the given
+     * token state. The token is updated only while it still holds the given lock id, so this has no effect once the
+     * refresh grant has persisted the new token.
+     *
+     * @param tokenId         ID of the locked access token.
+     * @param lockId          Token state id set when the token was locked.
+     * @param tokenState      Token state to restore.
+     * @param tokenStateId    Token state id to restore.
+     * @param userStoreDomain User store domain used for access token partitioning.
+     * @return True if the token state was restored by this call.
+     * @throws IdentityOAuth2Exception If an error occurred while restoring the token state.
+     */
+    default boolean unlockAccessTokenForRefresh(String tokenId, String lockId, String tokenState,
+                                                String tokenStateId, String userStoreDomain)
+            throws IdentityOAuth2Exception {
+
+        return false;
     }
 }

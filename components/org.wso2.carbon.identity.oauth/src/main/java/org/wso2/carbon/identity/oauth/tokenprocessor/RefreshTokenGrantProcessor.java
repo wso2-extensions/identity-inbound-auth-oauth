@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -87,4 +87,36 @@ public interface RefreshTokenGrantProcessor {
      */
     public void addUserAttributesToCache(AccessTokenDO accessTokenBean, OAuthTokenReqMessageContext msgCtx)
             throws IdentityOAuth2Exception;
+
+    /**
+     * Lock the refresh token of the request so that concurrent refresh grant requests with the same refresh token
+     * cannot build and persist new tokens at the same time. Called before the new tokens are built. If the lock is not
+     * acquired, the request is rejected.
+     *
+     * @param tokReqMsgCtx    Token request message context.
+     * @param validationBean  Refresh token validation data.
+     * @param userStoreDomain User store domain.
+     * @return True if the lock was acquired or locking is not applicable, false if another request holds the lock.
+     * @throws IdentityOAuth2Exception If an error occurred while locking the refresh token.
+     */
+    default boolean lockRefreshToken(OAuthTokenReqMessageContext tokReqMsgCtx,
+                                     RefreshTokenValidationDataDO validationBean, String userStoreDomain)
+            throws IdentityOAuth2Exception {
+
+        return true;
+    }
+
+    /**
+     * Release a lock acquired with {@link #lockRefreshToken(OAuthTokenReqMessageContext,
+     * RefreshTokenValidationDataDO, String)}. Called only when the request fails before the new token is persisted,
+     * so that the refresh token can be used again.
+     *
+     * @param tokReqMsgCtx    Token request message context.
+     * @param validationBean  Refresh token validation data.
+     * @param userStoreDomain User store domain.
+     */
+    default void unlockRefreshToken(OAuthTokenReqMessageContext tokReqMsgCtx,
+                                    RefreshTokenValidationDataDO validationBean, String userStoreDomain) {
+
+    }
 }
