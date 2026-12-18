@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2013-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -57,6 +57,7 @@ import org.wso2.carbon.identity.oauth2.responsemode.provider.impl.QueryResponseM
 import org.wso2.carbon.identity.oauth2.token.OauthTokenIssuer;
 import org.wso2.carbon.identity.oauth2.token.OauthTokenIssuerImpl;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.AuthorizationGrantHandler;
+import org.wso2.carbon.identity.oauth2.token.handlers.grant.GrantHandlerUserTypeResolver;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.saml.SAML2TokenCallbackHandler;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 import org.wso2.carbon.identity.oauth2.validators.OAuth2ScopeHandler;
@@ -86,6 +87,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.xml.namespace.QName;
@@ -209,6 +211,8 @@ public class OAuthServerConfiguration {
     private Set<String> idTokenNotAllowedGrantTypesSet = new HashSet<>();
     private Set<String> userConsentEnabledGrantTypes = new HashSet<>();
     private Map<String, AuthorizationGrantHandler> supportedGrantTypes;
+    // User types of the tokens issued by the supported grant handlers.
+    private Set<String> tokenUserTypes;
     private Map<String, RequestObjectBuilder> requestObjectBuilder;
     private Map<String, String> supportedGrantTypeValidatorNames = new HashMap<>();
     private Map<String, Class<? extends OAuthValidator<HttpServletRequest>>> supportedGrantTypeValidators;
@@ -1370,11 +1374,52 @@ public class OAuthServerConfiguration {
                                     + "Relevant grant handler failed to initiate properly.");
                         }
                     }
+                    // Set before the grant handlers, as the user types are resolved when the grant handlers are set.
+                    Set<String> tokenUserTypesTemp = ConcurrentHashMap.newKeySet();
+                    tokenUserTypesTemp.addAll(
+                            GrantHandlerUserTypeResolver.getTokenUserTypes(supportedGrantTypesTemp.values()));
+                    tokenUserTypes = tokenUserTypesTemp;
                     supportedGrantTypes = supportedGrantTypesTemp;
                 }
             }
         }
         return supportedGrantTypes;
+    }
+
+    /**
+     * Get the user types of the tokens issued by the supported grant handlers. The user types are resolved when the
+     * grant handlers are loaded, and a user type a grant handler decides per token request is added when it issues a
+     * token.
+     *
+     * @return Token user types.
+     */
+    public Set<String> getTokenUserTypes() {
+
+        return Collections.unmodifiableSet(getOrResolveTokenUserTypes());
+    }
+
+    /**
+     * Add a user type of the tokens issued by a grant handler, if it is not already known.
+     *
+     * @param userType Token user type.
+     */
+    public void addTokenUserType(String userType) {
+
+        if (StringUtils.isBlank(userType)) {
+            return;
+        }
+        if (getOrResolveTokenUserTypes().add(userType) && log.isDebugEnabled()) {
+            log.debug("Added the token user type: " + userType + " issued by a grant handler.");
+        }
+    }
+
+    private Set<String> getOrResolveTokenUserTypes() {
+
+        if (tokenUserTypes == null) {
+            // The user types are resolved when the grant handlers are loaded.
+            getSupportedGrantTypes();
+        }
+        return tokenUserTypes;
     }
 
     /**

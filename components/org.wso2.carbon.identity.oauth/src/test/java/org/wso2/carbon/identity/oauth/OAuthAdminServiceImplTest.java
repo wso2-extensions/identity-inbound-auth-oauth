@@ -1053,6 +1053,10 @@ public class OAuthAdminServiceImplTest {
             CryptoUtil mockCryptoUtilInstance = mock(CryptoUtil.class);
             mockedCryptoUtil.when(CryptoUtil::getDefaultCryptoUtil).thenReturn(mockCryptoUtilInstance);
             oAuth2Util.when(OAuth2Util::getPersistenceProcessor).thenReturn(tokenPersistenceProcessor);
+            oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(any(), any(), any(),
+                    any(), any())).thenCallRealMethod();
+            oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserId(any(), any(), any(), any()))
+                    .thenCallRealMethod();
 
             if (expectException) {
                 when(mockCryptoUtilInstance.base64DecodeAndDecrypt(anyString())).thenThrow(new CryptoException());

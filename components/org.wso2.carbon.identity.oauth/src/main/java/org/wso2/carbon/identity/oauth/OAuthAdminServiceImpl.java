@@ -111,6 +111,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -2281,14 +2283,17 @@ public class OAuthAdminServiceImpl {
                                 tokenBindingReference = tokenBinding.getBindingReference();
                             }
                         }
+                        // Look up the latest token of the same user type, as a user can hold a token of each user
+                        // type for the same client and scope.
                         if (REQUEST_BINDING_TYPE.equalsIgnoreCase(tokenBindingType)) {
                             scopedToken = OAuthTokenPersistenceFactory.getInstance().
                                     getAccessTokenDAOImpl(clientId).getLatestAccessToken(clientId, loggedInUser,
-                                            userStoreDomain, scopeString, tokenBindingReference, true);
+                                            userStoreDomain, scopeString, tokenBindingReference, true,
+                                            accessTokenDO.getTokenType());
                         } else {
                             scopedToken = OAuthTokenPersistenceFactory.getInstance().
                                     getAccessTokenDAOImpl(clientId).getLatestAccessToken(clientId, loggedInUser,
-                                            userStoreDomain, scopeString, true);
+                                            userStoreDomain, scopeString, NONE, true, accessTokenDO.getTokenType());
                         }
                         if (scopedToken != null && !distinctClientUserScopeCombo.contains(clientId + ":" + username)) {
                             OAuthAppDO appDO = getOAuthAppDO(scopedToken.getConsumerKey(), tenantDomain);
@@ -2389,10 +2394,11 @@ public class OAuthAdminServiceImpl {
                                     tokenBindingType = tokenBinding.getBindingType();
                                 }
                             }
-                            OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), authzUser,
-                                    buildScopeString(accessTokenDO.getScope()), tokenBindingReference);
-                            OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), authzUser,
-                                    buildScopeString(accessTokenDO.getScope()));
+                            OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), authzUser,
+                                    buildScopeString(accessTokenDO.getScope()), tokenBindingReference,
+                                    accessTokenDO.getTokenType());
+                            OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), authzUser,
+                                    buildScopeString(accessTokenDO.getScope()), accessTokenDO.getTokenType());
                             OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), authzUser);
                             OAuthUtil.clearOAuthCache(accessTokenDO);
                             AccessTokenDO scopedToken;
@@ -2406,11 +2412,11 @@ public class OAuthAdminServiceImpl {
                                                     buildScopeString(
                                                             accessTokenDO.getScope()),
                                                     tokenBindingReference,
-                                                    true);
+                                                    true, accessTokenDO.getTokenType());
                                 } else {
                                     /*
-                                     Retrieve latest access token for particular client, user and scope combination if
-                                     its ACTIVE or EXPIRED.
+                                     Retrieve latest access token for particular client, user, scope and user type
+                                     combination if its ACTIVE or EXPIRED.
                                     */
                                     scopedToken = OAuthTokenPersistenceFactory.getInstance()
                                             .getAccessTokenDAOImpl(appDTO.getOauthConsumerKey())
@@ -2419,7 +2425,7 @@ public class OAuthAdminServiceImpl {
                                                     userStoreDomain,
                                                     buildScopeString(
                                                             accessTokenDO.getScope()),
-                                                    true);
+                                                    NONE, true, accessTokenDO.getTokenType());
 
                                 }
                             } catch (IdentityOAuth2Exception e) {
@@ -2762,8 +2768,9 @@ public class OAuthAdminServiceImpl {
                 tokenBinding.getBindingReference() : NONE;
 
         OAuthCache.getInstance().clearCacheEntry(cacheKeyToken);
-        OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser, scope, tokenBindingReference);
-        OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser, scope);
+        OAuthUtil.clearOAuthCacheWithUserType(consumerKey, authenticatedUser, scope, tokenBindingReference,
+                accessTokenDO.getTokenType());
+        OAuthUtil.clearOAuthCacheWithUserType(consumerKey, authenticatedUser, scope, accessTokenDO.getTokenType());
         OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser);
         OAuthUtil.clearOAuthCache(accessTokenDO);
     }
@@ -3512,21 +3519,27 @@ public class OAuthAdminServiceImpl {
         }
         String authenticatedIDP = detailToken.getAuthzUser().getFederatedIdPName();
         boolean isUsernameCaseSensitive = IdentityUtil.isUserStoreInUsernameCaseSensitive(authorizedUser);
-        String cacheKeyString;
-        if (isUsernameCaseSensitive) {
-            cacheKeyString = consumerKey + ":" + authorizedUser + ":" + scope + ":" + authenticatedIDP;
-        } else {
-            cacheKeyString = consumerKey + ":" + authorizedUser.toLowerCase() + ":" + scope + ":"
-                    + authenticatedIDP;
+        if (!isUsernameCaseSensitive) {
+            authorizedUser = authorizedUser.toLowerCase();
         }
+        String cacheKeyString = consumerKey + ":" + authorizedUser + ":" + scope + ":" + authenticatedIDP;
         OAuthCacheKey cacheKeyUser = new OAuthCacheKey(cacheKeyString);
         OAuthCache.getInstance().clearCacheEntry(cacheKeyUser);
+        // Tokens of different user types are cached against separate keys. If the user type of the token is not
+        // known, the entries of all user types are cleared.
+        Collection<String> userTypes = StringUtils.isNotBlank(detailToken.getTokenType()) ?
+                Collections.singleton(detailToken.getTokenType()) : OAuth2Util.getTokenUserTypes();
+        for (String userType : userTypes) {
+            OAuthCache.getInstance().clearCacheEntry(new OAuthCacheKey(
+                    OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(consumerKey, scope, authorizedUser,
+                            authenticatedIDP, userType)));
+        }
         String tokenBindingRef = NONE;
         if (detailToken.getTokenBinding() != null) {
             tokenBindingRef = detailToken.getTokenBinding().getBindingReference();
         }
-        OAuthUtil.clearOAuthCache(consumerKey, detailToken.getAuthzUser(),
-                OAuth2Util.buildScopeString(detailToken.getScope()), tokenBindingRef);
+        OAuthUtil.clearOAuthCacheWithUserType(consumerKey, detailToken.getAuthzUser(),
+                OAuth2Util.buildScopeString(detailToken.getScope()), tokenBindingRef, detailToken.getTokenType());
     }
 
     private static void clearTokenCacheEntry(String consumerKey, Set<AccessTokenDO> activeDetailedTokens)

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2013-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -196,7 +196,9 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
                     "Error while retrieving oauth issuer for the app with clientId: " + consumerKey, e);
         }
 
-        synchronized ((consumerKey + ":" + authorizedUserId + ":" + scope + ":" + tokenBindingReference).intern()) {
+        String userType = getTokenType(tokReqMsgCtx);
+        synchronized (buildTokenIssuanceLock(consumerKey, authorizedUserId, scope, tokenBindingReference,
+                userType)) {
             AccessTokenDO existingTokenBean = null;
 
             OAuthAppDO oAuthAppDO = (OAuthAppDO) tokReqMsgCtx.getProperty(OAUTH_APP);
@@ -224,7 +226,7 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
             if (isHashDisabled) {
                 existingTokenBean = getExistingToken(tokReqMsgCtx,
                         getOAuthCacheKey(scope, consumerKey, authorizedUserId, authenticatedIDP,
-                                tokenBindingReference, authorizedOrganization));
+                                tokenBindingReference, authorizedOrganization, userType));
             }
 
             if (existingTokenBean != null) {
@@ -257,6 +259,24 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
             return generateNewAccessToken(tokReqMsgCtx, scope, consumerKey, existingTokenBean, true,
                     oauthTokenIssuer);
         }
+    }
+
+    /**
+     * Build the lock that serializes the issuance and revocation of the tokens of a client, user, scope, token
+     * binding and user type on this node. The refresh grant and the token revocation use the same lock.
+     *
+     * @param consumerKey           Client id.
+     * @param authorizedUserId      Authorized user id.
+     * @param scope                 Scope string.
+     * @param tokenBindingReference Token binding reference.
+     * @param userType              User type of the token.
+     * @return Interned lock string.
+     */
+    public static String buildTokenIssuanceLock(String consumerKey, String authorizedUserId, String scope,
+                                                String tokenBindingReference, String userType) {
+
+        return (consumerKey + ":" + authorizedUserId + ":" + scope + ":" + tokenBindingReference + ":" + userType)
+                .intern();
     }
 
     private void setDetailsToMessageContext(OAuthTokenReqMessageContext tokReqMsgCtx, AccessTokenDO existingToken) {
@@ -1012,7 +1032,8 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
 
                 String authenticatedIDP = OAuth2Util.getAuthenticatedIDP(tokenToCache.getAuthzUser());
                 OAuthCacheKey cacheKey = getOAuthCacheKey(scope, tokenToCache.getConsumerKey(), userId,
-                        authenticatedIDP, getTokenBindingReference(tokenToCache), authorizedOrganization);
+                        authenticatedIDP, getTokenBindingReference(tokenToCache), authorizedOrganization,
+                        tokenToCache.getTokenType());
                 oauthCache.addToCache(cacheKey, tokenToCache);
                 if (log.isDebugEnabled()) {
                     log.debug("Access token was added to OAuthCache with cache key : " + cacheKey.getCacheKeyString());
@@ -1232,10 +1253,14 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
 
     private OAuthCacheKey getOAuthCacheKey(String scope, String consumerKey, String authorizedUserId,
                                            String authenticatedIDP, String tokenBindingType,
-                                           String authorizedOrganization) {
+                                           String authorizedOrganization, String userType) {
 
+        // A user can hold a token of each user type for the same client and scope, hence the user type is part of
+        // the key. A grant handler can decide the user type per token request, hence it is added to the known user
+        // types, for the cache entries of the user type to be cleared.
+        OAuth2Util.addTokenUserType(userType);
         String cacheKeyString = OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope,
-                authorizedUserId, authenticatedIDP, tokenBindingType, authorizedOrganization);
+                authorizedUserId, authenticatedIDP, tokenBindingType, authorizedOrganization, userType);
         return new OAuthCacheKey(cacheKeyString);
     }
 
@@ -1408,7 +1433,7 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
                 .getAccessTokenDAOImpl(tokenReq.getClientId())
                 .getLatestAccessToken(tokenReq.getClientId(), tokenMsgCtx.getAuthorizedUser(),
                         getUserStoreDomain(tokenMsgCtx.getAuthorizedUser()), scope,
-                        getTokenBindingReference(tokenMsgCtx), false);
+                        getTokenBindingReference(tokenMsgCtx), false, getTokenType(tokenMsgCtx));
         if (existingToken != null) {
             if (log.isDebugEnabled()) {
                 if (IdentityUtil.isTokenLoggable(IdentityConstants.IdentityTokens.ACCESS_TOKEN)) {
@@ -1542,11 +1567,11 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
             String tokenBindingReference = getTokenBindingReference(tokenMsgCtx);
             String authorizedOrganization = getAuthorizedOrganization(tokenMsgCtx);
 
-            OAuthUtil.clearOAuthCache(existingTokenBean.getConsumerKey(), existingTokenBean.getAuthzUser(),
+            OAuthUtil.clearOAuthCacheWithUserType(existingTokenBean.getConsumerKey(), existingTokenBean.getAuthzUser(),
                     OAuth2Util.buildScopeString(existingTokenBean.getScope()), tokenBindingReference,
-                    authorizedOrganization);
-            OAuthUtil.clearOAuthCache(existingTokenBean.getConsumerKey(), existingTokenBean.getAuthzUser(),
-                    OAuth2Util.buildScopeString(existingTokenBean.getScope()));
+                    authorizedOrganization, existingTokenBean.getTokenType());
+            OAuthUtil.clearOAuthCacheWithUserType(existingTokenBean.getConsumerKey(), existingTokenBean.getAuthzUser(),
+                    OAuth2Util.buildScopeString(existingTokenBean.getScope()), existingTokenBean.getTokenType());
             OAuthUtil.clearOAuthCache(existingTokenBean.getConsumerKey(), existingTokenBean.getAuthzUser());
             OAuthUtil.clearOAuthCache(existingTokenBean);
         }
