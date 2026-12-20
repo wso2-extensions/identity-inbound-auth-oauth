@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -55,6 +55,9 @@ public class DefaultRefreshTokenGrantProcessor implements RefreshTokenGrantProce
     private static final Log log = LogFactory.getLog(DefaultRefreshTokenGrantProcessor.class);
     public static final String PREV_ACCESS_TOKEN = "previousAccessToken";
     public static final int LAST_ACCESS_TOKEN_RETRIEVAL_LIMIT = 10;
+    public static final String REFRESH_TOKEN_LOCK_ID = "RefreshTokenLockId";
+    private static final String REFRESH_TOKEN_LOCK_ID_PREFIX = "REFRESH_LOCK_";
+    private static final String DEFAULT_TOKEN_STATE_ID = "NONE";
 
     @Override
     public RefreshTokenValidationDataDO validateRefreshToken(OAuthTokenReqMessageContext tokenReqMessageContext)
@@ -130,6 +133,66 @@ public class DefaultRefreshTokenGrantProcessor implements RefreshTokenGrantProce
             }
         }
         return accessTokenDO;
+    }
+
+    @Override
+    public boolean lockRefreshToken(OAuthTokenReqMessageContext tokReqMsgCtx,
+                                    RefreshTokenValidationDataDO validationBean, String userStoreDomain)
+            throws IdentityOAuth2Exception {
+
+        if (!OAuth2Util.isTokenPersistenceEnabled()) {
+            // The lock uses the persisted access token row. Non-persistent tokens are not locked here.
+            return true;
+        }
+        String lockId = REFRESH_TOKEN_LOCK_ID_PREFIX + UUID.randomUUID();
+        boolean locked;
+        try {
+            locked = OAuthTokenPersistenceFactory.getInstance().getAccessTokenDAO()
+                    .lockAccessTokenForRefresh(validationBean.getTokenId(), lockId, userStoreDomain);
+        } catch (IdentityOAuth2Exception e) {
+            // The lock may already be committed when the error comes after the commit, for example while closing
+            // the connection. Release it if it is held. The unlock matches this lock id only, so it changes nothing
+            // when the lock was not written.
+            tokReqMsgCtx.addProperty(REFRESH_TOKEN_LOCK_ID, lockId);
+            unlockRefreshToken(tokReqMsgCtx, validationBean, userStoreDomain);
+            throw e;
+        }
+        if (locked) {
+            tokReqMsgCtx.addProperty(REFRESH_TOKEN_LOCK_ID, lockId);
+        } else if (log.isDebugEnabled()) {
+            log.debug(String.format("Access token with id: %s is already used by another refresh grant request.",
+                    validationBean.getTokenId()));
+        }
+        return locked;
+    }
+
+    @Override
+    public void unlockRefreshToken(OAuthTokenReqMessageContext tokReqMsgCtx,
+                                   RefreshTokenValidationDataDO validationBean, String userStoreDomain) {
+
+        String lockId = (String) tokReqMsgCtx.getProperty(REFRESH_TOKEN_LOCK_ID);
+        if (lockId == null) {
+            return;
+        }
+        // Restore the state read during validation. An ACTIVE token must use the default state id so that it is
+        // still covered by the one active token per client, user and scope rule.
+        String tokenState = OAuthConstants.TokenStates.TOKEN_STATE_EXPIRED.equals(
+                validationBean.getRefreshTokenState()) ? OAuthConstants.TokenStates.TOKEN_STATE_EXPIRED
+                : OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE;
+        String tokenStateId = OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE.equals(tokenState)
+                ? DEFAULT_TOKEN_STATE_ID : UUID.randomUUID().toString();
+        try {
+            boolean restored = OAuthTokenPersistenceFactory.getInstance().getAccessTokenDAO()
+                    .unlockAccessTokenForRefresh(validationBean.getTokenId(), lockId, tokenState, tokenStateId,
+                            userStoreDomain);
+            if (log.isDebugEnabled()) {
+                log.debug(String.format("Refresh grant lock of access token with id: %s %s.",
+                        validationBean.getTokenId(), restored ? "released" : "was not held anymore"));
+            }
+        } catch (IdentityOAuth2Exception e) {
+            log.warn(String.format("Error while releasing the refresh grant lock of access token with id: %s. The " +
+                    "refresh token issued with it cannot be used again.", validationBean.getTokenId()), e);
+        }
     }
 
     private boolean validatePersistedAccessToken(RefreshTokenValidationDataDO validationBean, String clientId)

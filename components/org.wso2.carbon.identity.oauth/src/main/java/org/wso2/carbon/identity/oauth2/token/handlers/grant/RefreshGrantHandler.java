@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2013, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2013-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 Inc. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -91,6 +91,9 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
     private boolean isHashDisabled = OAuth2Util.isHashDisabled();
     private static final String ACCOUNT_LOCK_ERROR_MESSAGE = "Account is locked for user %s in tenant %s. Cannot" +
             " login until the account is unlocked.";
+    private static final String REFRESH_TOKEN_IN_USE_ERROR_MESSAGE = "The refresh token is being used by another " +
+            "request.";
+    private static final String REFRESH_TOKEN_NOT_ACTIVE_ERROR_MESSAGE = "Refresh token is not active.";
 
     @Override
     public boolean validateGrant(OAuthTokenReqMessageContext tokReqMsgCtx)
@@ -141,11 +144,38 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
             return handleError(OAuth2ErrorCodes.INVALID_GRANT, "Refresh token is expired.", tokenReq);
         }
 
-        AccessTokenDO accessTokenBean = getRefreshTokenGrantProcessor()
-                .createAccessTokenBean(tokReqMsgCtx, tokenReq, validationBean, getTokenType());
-        // sets accessToken, refreshToken and validity data
-        setTokenData(accessTokenBean, tokReqMsgCtx, validationBean, tokenReq, accessTokenBean.getIssuedTime());
-        persistNewToken(tokReqMsgCtx, accessTokenBean, tokenReq.getClientId());
+        AccessTokenDO accessTokenBean;
+        try {
+            accessTokenBean = getRefreshTokenGrantProcessor()
+                    .createAccessTokenBean(tokReqMsgCtx, tokenReq, validationBean, getTokenType());
+        } catch (IllegalArgumentException e) {
+            if (OAuth2Util.ACCESS_TOKEN_IS_NOT_ACTIVE_ERROR_MESSAGE.equals(e.getMessage())) {
+                // The access token issued with this refresh token was replaced by a concurrent refresh grant request.
+                if (log.isDebugEnabled()) {
+                    log.debug("Access token issued with the refresh token is not active anymore. Client ID : " +
+                            tokenReq.getClientId());
+                }
+                return handleError(OAuth2ErrorCodes.INVALID_GRANT, REFRESH_TOKEN_NOT_ACTIVE_ERROR_MESSAGE, tokenReq);
+            }
+            throw e;
+        }
+
+        // Only one request per refresh token can build and persist new tokens at a time.
+        String userStoreDomain = getUserStoreDomain(tokReqMsgCtx.getAuthorizedUser());
+        if (!getRefreshTokenGrantProcessor().lockRefreshToken(tokReqMsgCtx, validationBean, userStoreDomain)) {
+            return handleError(OAuth2ErrorCodes.INVALID_GRANT, REFRESH_TOKEN_IN_USE_ERROR_MESSAGE, tokenReq);
+        }
+        boolean isNewTokenPersisted = false;
+        try {
+            // sets accessToken, refreshToken and validity data
+            setTokenData(accessTokenBean, tokReqMsgCtx, validationBean, tokenReq, accessTokenBean.getIssuedTime());
+            persistNewToken(tokReqMsgCtx, accessTokenBean, tokenReq.getClientId());
+            isNewTokenPersisted = true;
+        } finally {
+            if (!isNewTokenPersisted) {
+                getRefreshTokenGrantProcessor().unlockRefreshToken(tokReqMsgCtx, validationBean, userStoreDomain);
+            }
+        }
         if (log.isDebugEnabled()) {
             log.debug("Persisted an access token for the refresh token, " +
                     "Client ID : " + tokenReq.getClientId() +
