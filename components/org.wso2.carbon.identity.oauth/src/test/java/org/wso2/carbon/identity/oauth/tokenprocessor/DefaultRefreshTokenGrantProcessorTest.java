@@ -152,6 +152,44 @@ public class DefaultRefreshTokenGrantProcessorTest extends PowerMockTestCase {
     }
 
     @DataProvider
+    public Object[][] lockErrorData() {
+
+        return new Object[][]{
+                {false},
+                {true}
+        };
+    }
+
+    @Test(dataProvider = "lockErrorData")
+    public void testLockRefreshTokenReleasesLockWhenDaoFails(boolean unlockFails) throws IdentityOAuth2Exception {
+
+        // The DAO can throw after the lock is committed, for example while closing the connection.
+        IdentityOAuth2Exception lockError = new IdentityOAuth2Exception("error while closing the connection");
+        when(mockAccessTokenDAO.lockAccessTokenForRefresh(eq(OLD_TOKEN_ID), anyString(), eq(USER_STORE_DOMAIN)))
+                .thenThrow(lockError);
+        if (unlockFails) {
+            doThrow(new IdentityOAuth2Exception("db error")).when(mockAccessTokenDAO).unlockAccessTokenForRefresh(
+                    anyString(), anyString(), anyString(), anyString(), anyString());
+        }
+        OAuthTokenReqMessageContext msgCtx = buildMessageContext(true, JWT_TOKEN_TYPE);
+
+        IdentityOAuth2Exception thrown = null;
+        try {
+            processor.lockRefreshToken(msgCtx, getValidationBean(msgCtx), USER_STORE_DOMAIN);
+        } catch (IdentityOAuth2Exception e) {
+            thrown = e;
+        }
+
+        // The lock error is rethrown, after the unlock was tried with the same lock id.
+        assertTrue(thrown == lockError);
+        String lockId = (String) msgCtx.getProperty(DefaultRefreshTokenGrantProcessor.REFRESH_TOKEN_LOCK_ID);
+        assertTrue(lockId != null && lockId.startsWith("REFRESH_LOCK_"));
+        verify(mockAccessTokenDAO).lockAccessTokenForRefresh(OLD_TOKEN_ID, lockId, USER_STORE_DOMAIN);
+        verify(mockAccessTokenDAO).unlockAccessTokenForRefresh(eq(OLD_TOKEN_ID), eq(lockId), anyString(),
+                anyString(), eq(USER_STORE_DOMAIN));
+    }
+
+    @DataProvider
     public Object[][] unlockRestoreStateData() {
 
         return new Object[][]{

@@ -145,8 +145,18 @@ public class DefaultRefreshTokenGrantProcessor implements RefreshTokenGrantProce
             return true;
         }
         String lockId = REFRESH_TOKEN_LOCK_ID_PREFIX + UUID.randomUUID();
-        boolean locked = OAuthTokenPersistenceFactory.getInstance().getAccessTokenDAO()
-                .lockAccessTokenForRefresh(validationBean.getTokenId(), lockId, userStoreDomain);
+        boolean locked;
+        try {
+            locked = OAuthTokenPersistenceFactory.getInstance().getAccessTokenDAO()
+                    .lockAccessTokenForRefresh(validationBean.getTokenId(), lockId, userStoreDomain);
+        } catch (IdentityOAuth2Exception e) {
+            // The lock may already be committed when the error comes after the commit, for example while closing
+            // the connection. Release it if it is held. The unlock matches this lock id only, so it changes nothing
+            // when the lock was not written.
+            tokReqMsgCtx.addProperty(REFRESH_TOKEN_LOCK_ID, lockId);
+            unlockRefreshToken(tokReqMsgCtx, validationBean, userStoreDomain);
+            throw e;
+        }
         if (locked) {
             tokReqMsgCtx.addProperty(REFRESH_TOKEN_LOCK_ID, lockId);
         } else if (log.isDebugEnabled()) {
