@@ -61,6 +61,7 @@ import org.wso2.carbon.identity.oauth2.dto.OAuth2AuthorizeRespDTO;
 import org.wso2.carbon.identity.oauth2.internal.OAuth2ServiceComponentHolder;
 import org.wso2.carbon.identity.oauth2.model.AccessTokenExtendedAttributes;
 import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
+import org.wso2.carbon.identity.oauth2.util.CompatibilitySettingUtil;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 import org.wso2.carbon.identity.openidconnect.action.preissueidtoken.dto.IDTokenDTO;
 import org.wso2.carbon.identity.openidconnect.internal.OpenIDConnectServiceComponentHolder;
@@ -100,6 +101,8 @@ public class DefaultIDTokenBuilder implements org.wso2.carbon.identity.openidcon
     private static final String REQUEST_TYPE_TOKEN = "token";
     private static final String REQUEST_TYPE_AUTHZ = "authz";
     private static final String ID_TOKEN_DTO = "idTokenDTO";
+    private static final String PRE_ISSUE_ID_TOKEN_ACTION_SETTING_GROUP = "preIssueIdTokenAction";
+    private static final String ENABLE_FOR_TOKEN_EXCHANGE_SETTING = "enableForTokenExchangeGrant";
 
     private static final Log log = LogFactory.getLog(DefaultIDTokenBuilder.class);
     private JWSAlgorithm signatureAlgorithm;
@@ -1133,14 +1136,17 @@ public class DefaultIDTokenBuilder implements org.wso2.carbon.identity.openidcon
                 .add(REQUEST_TYPE, REQUEST_TYPE_TOKEN);
 
         try {
-            String tenantDomain = IdentityTenantUtil.getTenantDomain(IdentityTenantUtil.getLoginTenantId());
-            // Selecting the action execution tenant domain based on the application's issuer organization.
-            if (StringUtils.isNotEmpty(PrivilegedCarbonContext.getThreadLocalCarbonContext().
-                    getApplicationResidentOrganizationId())) {
-                if (StringUtils.isNotEmpty(oAuthAppDO.getIssuerOrg())) {
-                    tenantDomain = OAuth2ServiceComponentHolder.getInstance().getOrganizationManager().
-                            resolveTenantDomain(oAuthAppDO.getIssuerOrg());
+            String tenantDomain;
+            if (OAuthConstants.GrantTypes.TOKEN_EXCHANGE.equals(
+                    tokenReqMessageContext.getOauth2AccessTokenReqDTO().getGrantType())) {
+                Optional<String> tokenExchangeTenantDomain =
+                        getTokenExchangeActionTenantDomain(tokenReqMessageContext, oAuthAppDO);
+                if (!tokenExchangeTenantDomain.isPresent()) {
+                    return null;
                 }
+                tenantDomain = tokenExchangeTenantDomain.get();
+            } else {
+                tenantDomain = resolveActionTenantDomain(oAuthAppDO);
             }
             executionStatus = OAuthComponentServiceHolder.getInstance().getActionExecutorService()
                     .execute(ActionType.PRE_ISSUE_ID_TOKEN, flowContext, tenantDomain);
@@ -1164,6 +1170,45 @@ public class DefaultIDTokenBuilder implements org.wso2.carbon.identity.openidcon
             throw new IdentityOAuth2Exception(errorMsg, e);
         }
         return executionStatus;
+    }
+
+    private String resolveActionTenantDomain(OAuthAppDO oAuthAppDO) throws OrganizationManagementException {
+
+        String tenantDomain = IdentityTenantUtil.getTenantDomain(IdentityTenantUtil.getLoginTenantId());
+        // Selecting the action execution tenant domain based on the application's issuer organization.
+        if (StringUtils.isNotEmpty(PrivilegedCarbonContext.getThreadLocalCarbonContext().
+                getApplicationResidentOrganizationId()) && StringUtils.isNotEmpty(oAuthAppDO.getIssuerOrg())) {
+            tenantDomain = OAuth2ServiceComponentHolder.getInstance().getOrganizationManager().
+                    resolveTenantDomain(oAuthAppDO.getIssuerOrg());
+        }
+        return tenantDomain;
+    }
+
+    /**
+     * Get the tenant domain to execute the pre issue ID token action in for a token exchange request, if the
+     * organization has enabled the action for token exchange. A failure to resolve the tenant domain is treated as
+     * not enabled, so that token exchange doesn't fail for organizations that haven't enabled the action.
+     *
+     * @param tokenReqMessageContext Token request message context.
+     * @param oAuthAppDO             OAuth application of the request.
+     * @return Tenant domain, or empty if the action is not executed for the request.
+     */
+    private Optional<String> getTokenExchangeActionTenantDomain(OAuthTokenReqMessageContext tokenReqMessageContext,
+                                                                OAuthAppDO oAuthAppDO) {
+
+        String tenantDomain;
+        try {
+            tenantDomain = resolveActionTenantDomain(oAuthAppDO);
+        } catch (OrganizationManagementException e) {
+            if (log.isDebugEnabled()) {
+                log.debug("Could not resolve the tenant of the application's issuer organization for client id: " +
+                        tokenReqMessageContext.getOauth2AccessTokenReqDTO().getClientId() +
+                        ". The pre issue ID token action is not executed for token exchange.", e);
+            }
+            return Optional.empty();
+        }
+        return CompatibilitySettingUtil.isEnabled(tenantDomain, PRE_ISSUE_ID_TOKEN_ACTION_SETTING_GROUP,
+                ENABLE_FOR_TOKEN_EXCHANGE_SETTING) ? Optional.of(tenantDomain) : Optional.empty();
     }
 
     /**
@@ -1223,7 +1268,8 @@ public class DefaultIDTokenBuilder implements org.wso2.carbon.identity.openidcon
                 OAuthConstants.GrantTypes.PASSWORD.equals(grantType) ||
                 OAuthConstants.GrantTypes.REFRESH_TOKEN.equals(grantType) ||
                 OAuthConstants.GrantTypes.DEVICE_CODE_URN.equals(grantType) ||
-                OAuthConstants.GrantTypes.ORGANIZATION_SWITCH.equals(grantType));
+                OAuthConstants.GrantTypes.ORGANIZATION_SWITCH.equals(grantType) ||
+                OAuthConstants.GrantTypes.TOKEN_EXCHANGE.equals(grantType));
 
         // If the pre issue access token action has already requested the "id_token" response parameter to be
         // removed from the token response, the ID token being built here will never be included in the response,

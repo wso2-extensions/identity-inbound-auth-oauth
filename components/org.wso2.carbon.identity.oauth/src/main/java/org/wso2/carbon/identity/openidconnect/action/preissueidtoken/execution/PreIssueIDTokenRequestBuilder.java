@@ -83,6 +83,8 @@ public class PreIssueIDTokenRequestBuilder implements ActionExecutionRequestBuil
     private static final String FEDERATED_USER = "FEDERATED";
     private static final String LOCAL_USER = "LOCAL";
     private static final String SSO_FEDERATED_IDP = "SSO";
+    private static final List<String> TOKEN_EXCHANGE_CREDENTIAL_PARAMS =
+            Arrays.asList(OAuthConstants.SUBJECT_TOKEN, OAuthConstants.ACTOR_TOKEN);
 
     @Override
     public ActionType getSupportedActionType() {
@@ -351,7 +353,13 @@ public class PreIssueIDTokenRequestBuilder implements ActionExecutionRequestBuil
 
         RequestParameter[] requestParameters = tokenRequestDTO.getRequestParameters();
         if (requestParameters != null) {
+            boolean isTokenExchange =
+                    OAuthConstants.GrantTypes.TOKEN_EXCHANGE.equals(tokenRequestDTO.getGrantType());
             for (RequestParameter parameter : requestParameters) {
+                // Subject and actor tokens are bearer credentials, so they are never sent to the extension.
+                if (isTokenExchange && TOKEN_EXCHANGE_CREDENTIAL_PARAMS.contains(parameter.getKey())) {
+                    continue;
+                }
                 tokenRequestBuilder.addAdditionalParam(parameter.getKey(), parameter.getValue());
             }
         }

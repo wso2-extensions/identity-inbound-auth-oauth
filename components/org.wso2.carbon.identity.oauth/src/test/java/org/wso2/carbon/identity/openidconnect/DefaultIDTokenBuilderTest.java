@@ -37,6 +37,8 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import org.wso2.carbon.base.MultitenantConstants;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
+import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionStatus;
+import org.wso2.carbon.identity.action.execution.api.model.ActionType;
 import org.wso2.carbon.identity.action.execution.api.service.ActionExecutorService;
 import org.wso2.carbon.identity.application.authentication.framework.AuthenticationMethodNameTranslator;
 import org.wso2.carbon.identity.application.authentication.framework.internal.impl.AuthenticationMethodNameTranslatorImpl;
@@ -52,6 +54,10 @@ import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.common.testng.WithH2Database;
 import org.wso2.carbon.identity.common.testng.WithKeyStore;
 import org.wso2.carbon.identity.common.testng.WithRealmService;
+import org.wso2.carbon.identity.compatibility.settings.core.exception.CompatibilitySettingServerException;
+import org.wso2.carbon.identity.compatibility.settings.core.model.CompatibilitySetting;
+import org.wso2.carbon.identity.compatibility.settings.core.model.CompatibilitySettingGroup;
+import org.wso2.carbon.identity.compatibility.settings.core.service.CompatibilitySettingsService;
 import org.wso2.carbon.identity.core.IdentityKeyStoreResolver;
 import org.wso2.carbon.identity.core.persistence.JDBCPersistenceManager;
 import org.wso2.carbon.identity.core.util.IdentityCoreConstants;
@@ -83,10 +89,14 @@ import org.wso2.carbon.identity.oauth2.model.AccessTokenExtendedAttributes;
 import org.wso2.carbon.identity.oauth2.test.utils.CommonTestUtils;
 import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.saml.SAML2BearerGrantHandlerTest;
+import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
+import org.wso2.carbon.identity.openidconnect.action.preissueidtoken.dto.IDTokenDTO;
 import org.wso2.carbon.identity.openidconnect.dao.ScopeClaimMappingDAOImpl;
 import org.wso2.carbon.identity.openidconnect.internal.OpenIDConnectServiceComponentHolder;
 import org.wso2.carbon.identity.openidconnect.model.RequestedClaim;
 import org.wso2.carbon.identity.openidconnect.util.TestUtils;
+import org.wso2.carbon.identity.organization.management.service.OrganizationManager;
+import org.wso2.carbon.identity.organization.management.service.exception.OrganizationManagementException;
 import org.wso2.carbon.identity.organization.management.service.util.OrganizationManagementUtil;
 import org.wso2.carbon.identity.organization.management.service.util.Utils;
 import org.wso2.carbon.identity.testutil.ReadCertStoreSampleUtil;
@@ -96,6 +106,7 @@ import org.wso2.carbon.user.core.service.RealmService;
 
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -117,8 +128,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.wso2.carbon.identity.oauth.common.OAuthConstants.OIDCClaims.PHONE_NUMBER_VERIFIED;
 import static org.wso2.carbon.identity.oauth2.device.constants.Constants.DEVICE_FLOW_GRANT_TYPE;
@@ -376,6 +390,167 @@ public class DefaultIDTokenBuilderTest {
 
         Assert.assertFalse(result, "Pre issue ID token action execution should be skipped when the ID token is " +
                 "suppressed by the pre issue access token action.");
+    }
+
+    @DataProvider(name = "preIssueIdTokenActionGrantTypeProvider")
+    public Object[][] preIssueIdTokenActionGrantTypeProvider() {
+
+        return new Object[][]{
+                {OAuthConstants.GrantTypes.AUTHORIZATION_CODE, true},
+                {OAuthConstants.GrantTypes.REFRESH_TOKEN, true},
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, true},
+                {OAuthConstants.GrantTypes.CLIENT_CREDENTIALS, false}
+        };
+    }
+
+    @Test(dataProvider = "preIssueIdTokenActionGrantTypeProvider")
+    public void testCheckExecutePreIssueIdTokensActionsForGrantType(String grantType, boolean expected)
+            throws Exception {
+
+        OAuth2AccessTokenReqDTO tokenReqDTO = new OAuth2AccessTokenReqDTO();
+        tokenReqDTO.setClientId(CLIENT_ID);
+        tokenReqDTO.setGrantType(grantType);
+        tokenReqDTO.setTenantDomain(SUPER_TENANT_DOMAIN_NAME);
+
+        ActionExecutorService actionExecutorService = mock(ActionExecutorService.class);
+        when(actionExecutorService.isExecutionEnabled(ActionType.PRE_ISSUE_ID_TOKEN)).thenReturn(true);
+        ActionExecutorService existing = OAuthComponentServiceHolder.getInstance().getActionExecutorService();
+        OAuthComponentServiceHolder.getInstance().setActionExecutorService(actionExecutorService);
+        try (MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class);
+             MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            identityTenantUtil.when(() -> IdentityTenantUtil.isSystemApplication(SUPER_TENANT_DOMAIN_NAME, CLIENT_ID))
+                    .thenReturn(false);
+            oAuth2Util.when(() -> OAuth2Util.isFragmentApp(CLIENT_ID, SUPER_TENANT_DOMAIN_NAME)).thenReturn(false);
+
+            Method method = DefaultIDTokenBuilder.class.getDeclaredMethod(
+                    "checkExecutePreIssueIdTokensActions", OAuthTokenReqMessageContext.class);
+            method.setAccessible(true);
+            Assert.assertEquals(method.invoke(defaultIDTokenBuilder, new OAuthTokenReqMessageContext(tokenReqDTO)),
+                    expected);
+        } finally {
+            OAuthComponentServiceHolder.getInstance().setActionExecutorService(existing);
+        }
+    }
+
+    @DataProvider(name = "tokenExchangeSettingProvider")
+    public Object[][] tokenExchangeSettingProvider() {
+
+        return new Object[][]{
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, "true", true},
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, "false", false},
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, null, false},
+                {OAuthConstants.GrantTypes.AUTHORIZATION_CODE, "false", true}
+        };
+    }
+
+    @Test(dataProvider = "tokenExchangeSettingProvider")
+    public void testExecutePreIssueIdTokenActionsForTokenExchangeSetting(String grantType, String settingValue,
+                                                                         boolean expectExecution) throws Exception {
+
+        CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
+        if (settingValue != null) {
+            CompatibilitySettingGroup group = new CompatibilitySettingGroup();
+            group.setSettingGroup("preIssueIdTokenAction");
+            group.addSetting("enableForTokenExchangeGrant", settingValue);
+            CompatibilitySetting setting = new CompatibilitySetting();
+            setting.addCompatibilitySetting(group);
+            when(compatibilitySettingsService.getCompatibilitySettingsByGroupAndSetting(SUPER_TENANT_DOMAIN_NAME,
+                    "preIssueIdTokenAction", "enableForTokenExchangeGrant")).thenReturn(setting);
+        } else {
+            when(compatibilitySettingsService.getCompatibilitySettingsByGroupAndSetting(anyString(), anyString(),
+                    anyString())).thenThrow(new CompatibilitySettingServerException("error"));
+        }
+        ActionExecutorService actionExecutorService = mock(ActionExecutorService.class);
+        ActionExecutionStatus<?> successStatus = mock(ActionExecutionStatus.class);
+        doReturn(successStatus).when(actionExecutorService).execute(any(ActionType.class), any(), any());
+
+        OAuthComponentServiceHolder serviceHolder = OAuthComponentServiceHolder.getInstance();
+        ActionExecutorService existingActionExecutorService = serviceHolder.getActionExecutorService();
+        CompatibilitySettingsService existingSettingsService = serviceHolder.getCompatibilitySettingsService();
+        serviceHolder.setActionExecutorService(actionExecutorService);
+        serviceHolder.setCompatibilitySettingsService(compatibilitySettingsService);
+        try (MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class)) {
+            identityTenantUtil.when(IdentityTenantUtil::getLoginTenantId).thenReturn(SUPER_TENANT_ID);
+            identityTenantUtil.when(() -> IdentityTenantUtil.getTenantDomain(SUPER_TENANT_ID))
+                    .thenReturn(SUPER_TENANT_DOMAIN_NAME);
+
+            Object status = invokeExecutePreIssueIdTokenActions(grantType, new OAuthAppDO());
+
+            if (expectExecution) {
+                Assert.assertSame(status, successStatus);
+                verify(actionExecutorService).execute(eq(ActionType.PRE_ISSUE_ID_TOKEN), any(),
+                        eq(SUPER_TENANT_DOMAIN_NAME));
+            } else {
+                Assert.assertNull(status);
+                verify(actionExecutorService, never()).execute(any(ActionType.class), any(), any());
+            }
+            if (!OAuthConstants.GrantTypes.TOKEN_EXCHANGE.equals(grantType)) {
+                verify(compatibilitySettingsService, never()).getCompatibilitySettingsByGroupAndSetting(anyString(),
+                        anyString(), anyString());
+            }
+        } finally {
+            serviceHolder.setActionExecutorService(existingActionExecutorService);
+            serviceHolder.setCompatibilitySettingsService(existingSettingsService);
+        }
+    }
+
+    @Test
+    public void testExecutePreIssueIdTokenActionsSkipsTokenExchangeWhenIssuerOrgUnresolved() throws Exception {
+
+        OrganizationManager organizationManager = mock(OrganizationManager.class);
+        when(organizationManager.resolveTenantDomain("issuer-org-id"))
+                .thenThrow(new OrganizationManagementException("error"));
+        ActionExecutorService actionExecutorService = mock(ActionExecutorService.class);
+        CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
+
+        OAuthComponentServiceHolder serviceHolder = OAuthComponentServiceHolder.getInstance();
+        ActionExecutorService existingActionExecutorService = serviceHolder.getActionExecutorService();
+        CompatibilitySettingsService existingSettingsService = serviceHolder.getCompatibilitySettingsService();
+        OrganizationManager existingOrganizationManager =
+                OAuth2ServiceComponentHolder.getInstance().getOrganizationManager();
+        serviceHolder.setActionExecutorService(actionExecutorService);
+        serviceHolder.setCompatibilitySettingsService(compatibilitySettingsService);
+        OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(organizationManager);
+        PrivilegedCarbonContext.getThreadLocalCarbonContext().setApplicationResidentOrganizationId("resident-org-id");
+        try (MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class)) {
+            identityTenantUtil.when(IdentityTenantUtil::getLoginTenantId).thenReturn(SUPER_TENANT_ID);
+            identityTenantUtil.when(() -> IdentityTenantUtil.getTenantDomain(SUPER_TENANT_ID))
+                    .thenReturn(SUPER_TENANT_DOMAIN_NAME);
+            OAuthAppDO oAuthAppDO = new OAuthAppDO();
+            oAuthAppDO.setIssuerOrg("issuer-org-id");
+
+            Assert.assertNull(invokeExecutePreIssueIdTokenActions(OAuthConstants.GrantTypes.TOKEN_EXCHANGE,
+                    oAuthAppDO));
+            verify(actionExecutorService, never()).execute(any(ActionType.class), any(), any());
+            verify(compatibilitySettingsService, never()).getCompatibilitySettingsByGroupAndSetting(anyString(),
+                    anyString(), anyString());
+
+            // Other grants keep failing the request when the issuer organization can't be resolved.
+            try {
+                invokeExecutePreIssueIdTokenActions(OAuthConstants.GrantTypes.AUTHORIZATION_CODE, oAuthAppDO);
+                Assert.fail("Expected the issuer organization lookup failure to fail the request.");
+            } catch (InvocationTargetException e) {
+                Assert.assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
+            }
+        } finally {
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setApplicationResidentOrganizationId(null);
+            serviceHolder.setActionExecutorService(existingActionExecutorService);
+            serviceHolder.setCompatibilitySettingsService(existingSettingsService);
+            OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(existingOrganizationManager);
+        }
+    }
+
+    private Object invokeExecutePreIssueIdTokenActions(String grantType, OAuthAppDO oAuthAppDO) throws Exception {
+
+        OAuth2AccessTokenReqDTO tokenReqDTO = new OAuth2AccessTokenReqDTO();
+        tokenReqDTO.setClientId(CLIENT_ID);
+        tokenReqDTO.setGrantType(grantType);
+        tokenReqDTO.setTenantDomain(SUPER_TENANT_DOMAIN_NAME);
+        Method method = DefaultIDTokenBuilder.class.getDeclaredMethod("executePreIssueIdTokenActions",
+                OAuthTokenReqMessageContext.class, IDTokenDTO.class, OAuthAppDO.class);
+        method.setAccessible(true);
+        return method.invoke(defaultIDTokenBuilder, new OAuthTokenReqMessageContext(tokenReqDTO), new IDTokenDTO(),
+                oAuthAppDO);
     }
 
     @Test
