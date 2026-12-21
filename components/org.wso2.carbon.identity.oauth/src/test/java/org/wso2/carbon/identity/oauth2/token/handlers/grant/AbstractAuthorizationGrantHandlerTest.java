@@ -99,8 +99,8 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
-import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.fail;
 import static org.wso2.carbon.identity.application.mgt.ApplicationConstants.DEFAULT_BACKCHANNEL_LOGOUT_URL;
 import static org.wso2.carbon.identity.oauth.common.OAuthConstants.TokenStates.TOKEN_STATE_ACTIVE;
 import static org.wso2.carbon.identity.oauth.common.OAuthConstants.TokenStates.TOKEN_STATE_REVOKED;
@@ -610,13 +610,12 @@ public class AbstractAuthorizationGrantHandlerTest {
     @DataProvider(name = "IssuerOrganizationTenantFailureDataProvider")
     public Object[][] issuerOrganizationTenantFailureDataProvider() {
 
-        // Grant type, whether the request fails.
-        return new Object[][]{{OAuthConstants.GrantTypes.TOKEN_EXCHANGE, false}, {PASSWORD_GRANT, true}};
+        // Token exchange fails the request like every other grant when the issuer organization can't be resolved.
+        return new Object[][]{{OAuthConstants.GrantTypes.TOKEN_EXCHANGE}, {PASSWORD_GRANT}};
     }
 
     @Test(dataProvider = "IssuerOrganizationTenantFailureDataProvider")
-    public void testExecutePreIssueAccessTokenActionsWhenIssuerOrganizationTenantFails(String grantType,
-                                                                                       boolean expectFailure)
+    public void testExecutePreIssueAccessTokenActionsWhenIssuerOrganizationTenantFails(String grantType)
             throws Exception {
 
         OAuthComponentServiceHolder.getInstance().setActionExecutorService(mockActionExecutionService);
@@ -646,11 +645,9 @@ public class AbstractAuthorizationGrantHandlerTest {
             oAuth2Util.when(() -> OAuth2Util.getAppInformationFromOrgHierarchy(anyString(), anyString()))
                     .thenReturn(sharedApp);
             try {
-                Object executionStatus = method.invoke(handler, new OAuthTokenReqMessageContext(tokenReqDTO));
-                assertFalse(expectFailure, "Expected the request to fail for grant type: " + grantType);
-                assertNull(executionStatus);
+                method.invoke(handler, new OAuthTokenReqMessageContext(tokenReqDTO));
+                fail("Expected the request to fail for grant type: " + grantType);
             } catch (InvocationTargetException e) {
-                assertTrue(expectFailure, "Unexpected failure for grant type: " + grantType);
                 assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
             }
             verify(mockActionExecutionService, never()).execute(any(ActionType.class), any(), any());

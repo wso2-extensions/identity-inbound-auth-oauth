@@ -550,17 +550,16 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
             FlowContext flowContext = FlowContext.create().add("tokenMessageContext", tokenReqMessageContext);
 
             try {
-                String tenantDomain;
+                String tenantDomain = resolveActionTenantDomain(oAuthAppDO);
                 if (OAuthConstants.GrantTypes.TOKEN_EXCHANGE.equals(
-                        tokenReqMessageContext.getOauth2AccessTokenReqDTO().getGrantType())) {
-                    Optional<String> tokenExchangeTenantDomain =
-                            getTokenExchangeActionTenantDomain(tokenReqMessageContext, oAuthAppDO);
-                    if (!tokenExchangeTenantDomain.isPresent()) {
-                        return null;
+                        tokenReqMessageContext.getOauth2AccessTokenReqDTO().getGrantType()) &&
+                        !isPreIssueAccessTokenActionEnabledForTokenExchange(tenantDomain)) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Pre issue access token action is not enabled for token exchange in tenant: " +
+                                tenantDomain + ". Skipping the action for client id: " +
+                                tokenReqMessageContext.getOauth2AccessTokenReqDTO().getClientId());
                     }
-                    tenantDomain = tokenExchangeTenantDomain.get();
-                } else {
-                    tenantDomain = resolveActionTenantDomain(oAuthAppDO);
+                    return null;
                 }
                 executionStatus = OAuthComponentServiceHolder.getInstance().getActionExecutorService()
                         .execute(ActionType.PRE_ISSUE_ACCESS_TOKEN, flowContext, tenantDomain);
@@ -592,33 +591,6 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
                     resolveTenantDomain(oAuthAppDO.getIssuerOrg());
         }
         return tenantDomain;
-    }
-
-    /**
-     * Get the tenant domain to execute the pre issue access token action in for a token exchange request, if the
-     * organization has enabled the action for token exchange. A failure to resolve the tenant domain is treated as
-     * not enabled, so that token exchange doesn't fail for organizations that haven't enabled the action.
-     *
-     * @param tokenReqMessageContext Token request message context.
-     * @param oAuthAppDO             OAuth application of the request.
-     * @return Tenant domain, or empty if the action is not executed for the request.
-     */
-    private Optional<String> getTokenExchangeActionTenantDomain(OAuthTokenReqMessageContext tokenReqMessageContext,
-                                                                OAuthAppDO oAuthAppDO) {
-
-        String tenantDomain;
-        try {
-            tenantDomain = resolveActionTenantDomain(oAuthAppDO);
-        } catch (OrganizationManagementException e) {
-            if (log.isDebugEnabled()) {
-                log.debug("Could not resolve the tenant of the application's issuer organization for client id: " +
-                        tokenReqMessageContext.getOauth2AccessTokenReqDTO().getClientId() +
-                        ". The pre issue access token action is not executed for token exchange.", e);
-            }
-            return Optional.empty();
-        }
-        return isPreIssueAccessTokenActionEnabledForTokenExchange(tenantDomain) ? Optional.of(tenantDomain) :
-                Optional.empty();
     }
 
     private boolean checkExecutePreIssueAccessTokensActions(OAuthTokenReqMessageContext tokenReqMessageContext,
