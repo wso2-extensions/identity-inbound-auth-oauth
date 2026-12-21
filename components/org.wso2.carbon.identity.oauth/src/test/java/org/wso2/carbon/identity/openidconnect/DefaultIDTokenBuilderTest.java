@@ -494,8 +494,17 @@ public class DefaultIDTokenBuilderTest {
         }
     }
 
-    @Test
-    public void testExecutePreIssueIdTokenActionsSkipsTokenExchangeWhenIssuerOrgUnresolved() throws Exception {
+    @DataProvider(name = "issuerOrgGrantProvider")
+    public Object[][] issuerOrgGrantProvider() {
+
+        return new Object[][]{
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE},
+                {OAuthConstants.GrantTypes.AUTHORIZATION_CODE}
+        };
+    }
+
+    @Test(dataProvider = "issuerOrgGrantProvider")
+    public void testExecutePreIssueIdTokenActionsFailsWhenIssuerOrgUnresolved(String grantType) throws Exception {
 
         OrganizationManager organizationManager = mock(OrganizationManager.class);
         when(organizationManager.resolveTenantDomain("issuer-org-id"))
@@ -519,19 +528,61 @@ public class DefaultIDTokenBuilderTest {
             OAuthAppDO oAuthAppDO = new OAuthAppDO();
             oAuthAppDO.setIssuerOrg("issuer-org-id");
 
-            Assert.assertNull(invokeExecutePreIssueIdTokenActions(OAuthConstants.GrantTypes.TOKEN_EXCHANGE,
-                    oAuthAppDO));
-            verify(actionExecutorService, never()).execute(any(ActionType.class), any(), any());
-            verify(compatibilitySettingsService, never()).getCompatibilitySettingsByGroupAndSetting(anyString(),
-                    anyString(), anyString());
-
-            // Other grants keep failing the request when the issuer organization can't be resolved.
+            // Token exchange fails the request like every other grant when the issuer organization can't be resolved.
             try {
-                invokeExecutePreIssueIdTokenActions(OAuthConstants.GrantTypes.AUTHORIZATION_CODE, oAuthAppDO);
+                invokeExecutePreIssueIdTokenActions(grantType, oAuthAppDO);
                 Assert.fail("Expected the issuer organization lookup failure to fail the request.");
             } catch (InvocationTargetException e) {
                 Assert.assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
             }
+            verify(actionExecutorService, never()).execute(any(ActionType.class), any(), any());
+            verify(compatibilitySettingsService, never()).getCompatibilitySettingsByGroupAndSetting(anyString(),
+                    anyString(), anyString());
+        } finally {
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setApplicationResidentOrganizationId(null);
+            serviceHolder.setActionExecutorService(existingActionExecutorService);
+            serviceHolder.setCompatibilitySettingsService(existingSettingsService);
+            OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(existingOrganizationManager);
+        }
+    }
+
+    @Test
+    public void testExecutePreIssueIdTokenActionsReadsTokenExchangeSettingInIssuerOrgTenant() throws Exception {
+
+        String issuerTenantDomain = "issuer.tenant";
+        OrganizationManager organizationManager = mock(OrganizationManager.class);
+        when(organizationManager.resolveTenantDomain("issuer-org-id")).thenReturn(issuerTenantDomain);
+        CompatibilitySettingGroup group = new CompatibilitySettingGroup();
+        group.setSettingGroup("preIssueIdTokenAction");
+        group.addSetting("enableForTokenExchangeGrant", "true");
+        CompatibilitySetting setting = new CompatibilitySetting();
+        setting.addCompatibilitySetting(group);
+        CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
+        when(compatibilitySettingsService.getCompatibilitySettingsByGroupAndSetting(issuerTenantDomain,
+                "preIssueIdTokenAction", "enableForTokenExchangeGrant")).thenReturn(setting);
+        ActionExecutorService actionExecutorService = mock(ActionExecutorService.class);
+        ActionExecutionStatus<?> successStatus = mock(ActionExecutionStatus.class);
+        doReturn(successStatus).when(actionExecutorService).execute(any(ActionType.class), any(), any());
+
+        OAuthComponentServiceHolder serviceHolder = OAuthComponentServiceHolder.getInstance();
+        ActionExecutorService existingActionExecutorService = serviceHolder.getActionExecutorService();
+        CompatibilitySettingsService existingSettingsService = serviceHolder.getCompatibilitySettingsService();
+        OrganizationManager existingOrganizationManager =
+                OAuth2ServiceComponentHolder.getInstance().getOrganizationManager();
+        serviceHolder.setActionExecutorService(actionExecutorService);
+        serviceHolder.setCompatibilitySettingsService(compatibilitySettingsService);
+        OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(organizationManager);
+        PrivilegedCarbonContext.getThreadLocalCarbonContext().setApplicationResidentOrganizationId("resident-org-id");
+        try (MockedStatic<IdentityTenantUtil> identityTenantUtil = mockStatic(IdentityTenantUtil.class)) {
+            identityTenantUtil.when(IdentityTenantUtil::getLoginTenantId).thenReturn(SUPER_TENANT_ID);
+            identityTenantUtil.when(() -> IdentityTenantUtil.getTenantDomain(SUPER_TENANT_ID))
+                    .thenReturn(SUPER_TENANT_DOMAIN_NAME);
+            OAuthAppDO oAuthAppDO = new OAuthAppDO();
+            oAuthAppDO.setIssuerOrg("issuer-org-id");
+
+            Assert.assertSame(invokeExecutePreIssueIdTokenActions(OAuthConstants.GrantTypes.TOKEN_EXCHANGE,
+                    oAuthAppDO), successStatus);
+            verify(actionExecutorService).execute(eq(ActionType.PRE_ISSUE_ID_TOKEN), any(), eq(issuerTenantDomain));
         } finally {
             PrivilegedCarbonContext.getThreadLocalCarbonContext().setApplicationResidentOrganizationId(null);
             serviceHolder.setActionExecutorService(existingActionExecutorService);
