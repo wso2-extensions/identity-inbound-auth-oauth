@@ -37,9 +37,6 @@ import org.wso2.carbon.identity.base.IdentityConstants;
 import org.wso2.carbon.identity.base.IdentityException;
 import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
-import org.wso2.carbon.identity.compatibility.settings.core.exception.CompatibilitySettingException;
-import org.wso2.carbon.identity.compatibility.settings.core.model.CompatibilitySettingGroup;
-import org.wso2.carbon.identity.compatibility.settings.core.service.CompatibilitySettingsService;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.OAuthUtil;
@@ -70,6 +67,7 @@ import org.wso2.carbon.identity.oauth2.rar.util.AuthorizationDetailsUtils;
 import org.wso2.carbon.identity.oauth2.token.OAuthTokenReqMessageContext;
 import org.wso2.carbon.identity.oauth2.token.OauthTokenIssuer;
 import org.wso2.carbon.identity.oauth2.token.bindings.TokenBinding;
+import org.wso2.carbon.identity.oauth2.util.CompatibilitySettingUtil;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 import org.wso2.carbon.identity.oauth2.util.Oauth2ScopeUtils;
 import org.wso2.carbon.identity.oauth2.validators.OAuth2ScopeHandler;
@@ -646,23 +644,8 @@ public abstract class AbstractAuthorizationGrantHandler implements Authorization
      */
     protected boolean isPreIssueAccessTokenActionEnabledForTokenExchange(String tenantDomain) {
 
-        CompatibilitySettingsService settingsService =
-                OAuthComponentServiceHolder.getInstance().getCompatibilitySettingsService();
-        if (settingsService == null) {
-            return false;
-        }
-        try {
-            CompatibilitySettingGroup group = settingsService.getCompatibilitySettingsByGroupAndSetting(tenantDomain,
-                    PRE_ISSUE_ACCESS_TOKEN_ACTION_SETTING_GROUP, ENABLE_FOR_TOKEN_EXCHANGE_SETTING)
-                    .getCompatibilitySetting(PRE_ISSUE_ACCESS_TOKEN_ACTION_SETTING_GROUP);
-            return group != null && Boolean.parseBoolean(group.getSettingValue(ENABLE_FOR_TOKEN_EXCHANGE_SETTING));
-        } catch (CompatibilitySettingException e) {
-            if (log.isDebugEnabled()) {
-                log.debug("Error while evaluating the compatibility setting for tenant: " + tenantDomain +
-                        ". Pre issue access token action will not be executed for token exchange.", e);
-            }
-            return false;
-        }
+        return CompatibilitySettingUtil.isEnabled(tenantDomain, PRE_ISSUE_ACCESS_TOKEN_ACTION_SETTING_GROUP,
+                ENABLE_FOR_TOKEN_EXCHANGE_SETTING);
     }
 
     private boolean isExistingTokenValid(AccessTokenDO existingTokenBean, long expireTime) {

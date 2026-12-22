@@ -464,6 +464,56 @@ public class PreIssueIDTokenRequestBuilderTest {
         Assert.assertNotNull(request.getAdditionalParams());
     }
 
+    @DataProvider(name = "tokenExchangeCredentialParamsProvider")
+    public Object[][] tokenExchangeCredentialParamsProvider() {
+
+        return new Object[][]{
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, Arrays.asList("grant_type", "subject_token_type",
+                        "actor_token_type", "requested_token_type")},
+                {OAuthConstants.GrantTypes.PASSWORD, Arrays.asList("grant_type", OAuthConstants.SUBJECT_TOKEN,
+                        "subject_token_type", OAuthConstants.ACTOR_TOKEN, "actor_token_type",
+                        "requested_token_type")}
+        };
+    }
+
+    @Test(dataProvider = "tokenExchangeCredentialParamsProvider")
+    public void testBuildActionExecutionRequestDropsTokenExchangeCredentials(String grantType,
+                                                                            List<String> expectedParams)
+            throws ActionExecutionRequestBuilderException {
+
+        OAuth2AccessTokenReqDTO tokenReqDTO = getMockOAuth2AccessTokenReqDTO();
+        tokenReqDTO.setGrantType(grantType);
+        tokenReqDTO.setRequestParameters(new RequestParameter[]{
+                new RequestParameter("grant_type", grantType),
+                new RequestParameter(OAuthConstants.SUBJECT_TOKEN, "subject.jwt.value"),
+                new RequestParameter("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
+                new RequestParameter(OAuthConstants.ACTOR_TOKEN, "actor.jwt.value"),
+                new RequestParameter("actor_token_type", "urn:ietf:params:oauth:token-type:jwt"),
+                new RequestParameter("requested_token_type", "urn:ietf:params:oauth:token-type:access_token")
+        });
+
+        OAuthTokenReqMessageContext tokenContext = new OAuthTokenReqMessageContext(tokenReqDTO);
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setAuthenticatedSubjectIdentifier(USER_ID_TEST);
+        authenticatedUser.setUserName(USERNAME_TEST);
+        tokenContext.setAuthorizedUser(authenticatedUser);
+        tokenContext.setScope(new String[]{"openid"});
+
+        FlowContext flowContext = FlowContext.create()
+                .add(TOKEN_REQUEST_MESSAGE_CONTEXT, tokenContext)
+                .add(ID_TOKEN_DTO, getMockIDTokenDTO())
+                .add(REQUEST_TYPE, REQUEST_TYPE_TOKEN);
+
+        ActionExecutionRequest actionExecutionRequest = preIssueIDTokenRequestBuilder
+                .buildActionExecutionRequest(flowContext, null);
+
+        IDTokenRequest request = (IDTokenRequest) ((PreIssueIDTokenEvent) actionExecutionRequest.getEvent())
+                .getRequest();
+        List<String> forwardedParams = new ArrayList<>();
+        request.getAdditionalParams().forEach(param -> forwardedParams.add(param.getName()));
+        Assert.assertEquals(forwardedParams, expectedParams);
+    }
+
     @Test(expectedExceptions = ActionExecutionRequestBuilderException.class)
     public void testBuildActionExecutionRequestWithInvalidRequestType() throws ActionExecutionRequestBuilderException {
 
