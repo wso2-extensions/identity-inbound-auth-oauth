@@ -219,6 +219,11 @@
                 <GrantTypeHandlerImplClass>org.wso2.carbon.identity.oauth2.token.handlers.grant.iwa.ntlm.NTLMAuthenticationGrantHandler</GrantTypeHandlerImplClass>
             </SupportedGrantType>
         </SupportedGrantTypes>
+        <!-- Additional user types of the tokens issued by the grant handlers -->
+        <TokenUserTypes>
+            <TokenUserType>CONFIGURED_USER_TYPE</TokenUserType>
+            <TokenUserType> </TokenUserType>
+        </TokenUserTypes>
         <!-- Supported Token Types -->
         <SupportedTokenTypes>
             <SupportedTokenType>

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2013-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -57,6 +57,7 @@ import org.wso2.carbon.identity.oauth2.responsemode.provider.impl.QueryResponseM
 import org.wso2.carbon.identity.oauth2.token.OauthTokenIssuer;
 import org.wso2.carbon.identity.oauth2.token.OauthTokenIssuerImpl;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.AuthorizationGrantHandler;
+import org.wso2.carbon.identity.oauth2.token.handlers.grant.GrantHandlerUserTypeResolver;
 import org.wso2.carbon.identity.oauth2.token.handlers.grant.saml.SAML2TokenCallbackHandler;
 import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 import org.wso2.carbon.identity.oauth2.validators.OAuth2ScopeHandler;
@@ -82,6 +83,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -210,6 +212,9 @@ public class OAuthServerConfiguration {
     private Set<String> idTokenNotAllowedGrantTypesSet = new HashSet<>();
     private Set<String> userConsentEnabledGrantTypes = new HashSet<>();
     private Map<String, AuthorizationGrantHandler> supportedGrantTypes;
+    // User types of the tokens issued by the supported grant handlers, and the configured user types.
+    private Set<String> tokenUserTypes;
+    private final Set<String> configuredTokenUserTypes = new LinkedHashSet<>();
     private Map<String, RequestObjectBuilder> requestObjectBuilder;
     private Map<String, String> supportedGrantTypeValidatorNames = new HashMap<>();
     private Map<String, Class<? extends OAuthValidator<HttpServletRequest>>> supportedGrantTypeValidators;
@@ -504,6 +509,9 @@ public class OAuthServerConfiguration {
 
         // Read <UserConsentEnabledGrantTypes> under <OAuth> tag and populate data.
         parseUserConsentEnabledGrantTypesConfig(oauthElem);
+
+        // Read <TokenUserTypes> under <OAuth> tag and populate data.
+        parseTokenUserTypesConfig(oauthElem);
 
         // read supported response types
         parseSupportedResponseTypesConfig(oauthElem);
@@ -1374,11 +1382,32 @@ public class OAuthServerConfiguration {
                                     + "Relevant grant handler failed to initiate properly.");
                         }
                     }
+                    // Set before the grant handlers, as the user types are resolved when the grant handlers are set.
+                    Set<String> tokenUserTypesTemp = new LinkedHashSet<>(
+                            GrantHandlerUserTypeResolver.getTokenUserTypes(supportedGrantTypesTemp.values()));
+                    tokenUserTypesTemp.addAll(configuredTokenUserTypes);
+                    tokenUserTypes = Collections.unmodifiableSet(tokenUserTypesTemp);
                     supportedGrantTypes = supportedGrantTypesTemp;
                 }
             }
         }
         return supportedGrantTypes;
+    }
+
+    /**
+     * Get the user types of the tokens issued by the supported grant handlers, including APPLICATION and
+     * APPLICATION_USER, and the user types configured under the TokenUserTypes element. The grant handlers are loaded
+     * if they are not loaded yet.
+     *
+     * @return Token user types.
+     */
+    public Set<String> getTokenUserTypes() {
+
+        if (tokenUserTypes == null) {
+            // The user types are resolved when the grant handlers are loaded.
+            getSupportedGrantTypes();
+        }
+        return tokenUserTypes;
     }
 
     /**
@@ -3429,6 +3458,29 @@ public class OAuthServerConfiguration {
         }
     }
 
+    /**
+     * Parse the additional token user types. The user types the grant handlers decide per token request cannot be
+     * resolved when the grant handlers are loaded, hence they can be configured here.
+     *
+     * @param oauthConfigElem OAuth config element.
+     */
+    private void parseTokenUserTypesConfig(OMElement oauthConfigElem) {
+
+        OMElement tokenUserTypesElement =
+                oauthConfigElem.getFirstChildWithName(getQNameWithIdentityNS(ConfigElements.TOKEN_USER_TYPES));
+        if (tokenUserTypesElement == null) {
+            return;
+        }
+        Iterator iterator =
+                tokenUserTypesElement.getChildrenWithName(getQNameWithIdentityNS(ConfigElements.TOKEN_USER_TYPE));
+        while (iterator.hasNext()) {
+            String tokenUserType = ((OMElement) iterator.next()).getText();
+            if (StringUtils.isNotBlank(tokenUserType)) {
+                configuredTokenUserTypes.add(tokenUserType.trim());
+            }
+        }
+    }
+
     private void parseSupportedResponseTypesConfig(OMElement oauthConfigElem) {
         OMElement supportedRespTypesElem =
                 oauthConfigElem.getFirstChildWithName(getQNameWithIdentityNS(ConfigElements.SUPPORTED_RESP_TYPES));
@@ -4969,6 +5021,10 @@ public class OAuthServerConfiguration {
         private static final String USER_CONSENT_ENABLED_GRANT_TYPES = "UserConsentEnabledGrantTypes";
         private static final String USER_CONSENT_ENABLED_GRANT_TYPE = "UserConsentEnabledGrantType";
         private static final String USER_CONSENT_ENABLED_GRANT_TYPE_NAME = "GrantTypeName";
+
+        // Additional user types of the tokens issued by the grant handlers.
+        private static final String TOKEN_USER_TYPES = "TokenUserTypes";
+        private static final String TOKEN_USER_TYPE = "TokenUserType";
 
         private static final String ID_TOKEN_ALLOWED = "IdTokenAllowed";
         private static final String GRANT_TYPE_HANDLER_IMPL_CLASS = "GrantTypeHandlerImplClass";

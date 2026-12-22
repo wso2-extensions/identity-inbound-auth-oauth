@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2017-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -89,6 +89,7 @@ import org.wso2.carbon.utils.multitenancy.MultitenantConstants;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -118,6 +119,7 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
+import static org.wso2.carbon.identity.application.authentication.framework.util.FrameworkConstants.CURRENT_TOKEN_IDENTIFIER;
 import static org.wso2.carbon.identity.oauth2.TestConstants.CARBON_TENANT_DOMAIN;
 import static org.wso2.carbon.identity.oauth2.TestConstants.LOCAL_IDP;
 import static org.wso2.carbon.identity.oauth2.TestConstants.MANAGED_ORG_CLAIM_URI;
@@ -174,7 +176,18 @@ public class OAuthUtilTest {
         OAuthComponentServiceHolder.getInstance().setIdpManager(idpManager);
         OAuthComponentServiceHolder.getInstance().setOrganizationManager(organizationManager);
         OAuthComponentServiceHolder.getInstance().setRealmService(realmService);
-        oAuth2Util = mockStatic(OAuth2Util.class);
+        oAuth2Util = mockStatic(OAuth2Util.class, invocation ->
+                // The cache key builders use this private method, which has to be real for the keys to be built.
+                "buildUserTypeAwareCacheKeyString".equals(invocation.getMethod().getName()) ?
+                        invocation.callRealMethod() : Mockito.RETURNS_DEFAULTS.answer(invocation));
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserId(any(), any(), any(), any()))
+                .thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(any(), any(), any(), any()))
+                .thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(any(), any(), any(), any(),
+                any())).thenCallRealMethod();
+        oAuth2Util.when(OAuth2Util::getTokenUserTypes).thenReturn(new HashSet<>(Arrays.asList(
+                OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER)));
         identityDatabaseUtil = mockStatic(IdentityDatabaseUtil.class);
         oAuthTokenPersistenceFactory = mockStatic(OAuthTokenPersistenceFactory.class);
         authorizationGrantCache = mockStatic(AuthorizationGrantCache.class);
@@ -382,6 +395,8 @@ public class OAuthUtilTest {
 
         when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
                 any())).thenReturn("someCacheKey");
+        when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
+                any(), any())).thenReturn("someCacheKey");
 
         idpManagementUtil.when(() -> IdPManagementUtil.getPreserveCurrentSessionAtPasswordUpdate(anyString()))
                 .thenReturn(false);
@@ -396,6 +411,341 @@ public class OAuthUtilTest {
             verify(mockAccessTokenDAO, times(1)).revokeAccessTokens(any(), anyBoolean());
             assertTrue(result, "Token revocation failed.");
         }
+    }
+
+    @DataProvider(name = "tokenPreservationProvider")
+    public Object[][] tokenPreservationProvider() {
+
+        return new Object[][]{
+                {false, OAuthConstants.UserType.APPLICATION, false},
+                {true, OAuthConstants.UserType.APPLICATION, false},
+                // A token of a custom user type is revoked as well.
+                {false, "CUSTOM_USER_TYPE", false},
+                // A DAO that does not filter by user type returns the same token for every user type. It is revoked
+                // only once.
+                {false, OAuthConstants.UserType.APPLICATION, true}
+        };
+    }
+
+    @Test(dataProvider = "tokenPreservationProvider")
+    public void testRevokeTokensRevokesLatestTokenOfEachUserType(boolean preserveCurrentToken, String otherUserType,
+                                                                 boolean daoIgnoresUserType) throws Exception {
+
+        String username = "testUser";
+        String roleId = "testRoleId";
+        String appId = "testAppId";
+        String clientId = "testClientId";
+
+        UserStoreManager userStoreManager = mock(UserStoreManager.class);
+        when(userStoreManager.getTenantId()).thenReturn(-1234);
+        when(userStoreManager.getRealmConfiguration()).thenReturn(mock(RealmConfiguration.class));
+        when(userStoreManager.getRealmConfiguration().getUserStoreProperty(anyString())).thenReturn("PRIMARY");
+
+        when(OrganizationManagementUtil.isOrganization(anyString())).thenReturn(false);
+        when(OAuth2Util.getTenantId(anyString())).thenReturn(-1234);
+        // The latest token of each scope is revoked only when the token hashing is disabled.
+        when(OAuth2Util.isHashDisabled()).thenReturn(true);
+        when(OAuth2Util.buildScopeString(any(String[].class))).thenCallRealMethod();
+
+        RoleBasicInfo roleBasicInfo = new RoleBasicInfo();
+        roleBasicInfo.setId(roleId);
+        roleBasicInfo.setAudience(RoleConstants.APPLICATION);
+        roleBasicInfo.setAudienceId(appId);
+        roleBasicInfo.setName("testRole");
+        when(roleManagementService.getRoleBasicInfoById(roleId, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME))
+                .thenReturn(roleBasicInfo);
+
+        ServiceProvider serviceProvider = new ServiceProvider();
+        InboundAuthenticationConfig inboundAuthenticationConfig = new InboundAuthenticationConfig();
+        InboundAuthenticationRequestConfig inboundAuthenticationRequestConfig =
+                new InboundAuthenticationRequestConfig();
+        inboundAuthenticationRequestConfig.setInboundAuthKey(clientId);
+        inboundAuthenticationRequestConfig.setInboundAuthType(ApplicationConstants.StandardInboundProtocols.OAUTH2);
+        inboundAuthenticationConfig.setInboundAuthenticationRequestConfigs(
+                new InboundAuthenticationRequestConfig[]{inboundAuthenticationRequestConfig});
+        serviceProvider.setInboundAuthenticationConfig(inboundAuthenticationConfig);
+        when(applicationManagementService.getApplicationByResourceId(
+                appId, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME)).thenReturn(serviceProvider);
+
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setUserId("testUserId");
+        authenticatedUser.setUserName(username);
+        authenticatedUser.setUserStoreDomain("PRIMARY");
+        authenticatedUser.setTenantDomain("carbon.super");
+
+        // The user holds a token of each user type for the same client and scope.
+        AccessTokenDO applicationToken = buildAccessTokenDO("applicationToken", clientId, authenticatedUser,
+                otherUserType);
+        AccessTokenDO applicationUserToken = buildAccessTokenDO("applicationUserToken", clientId,
+                authenticatedUser, OAuthConstants.UserType.APPLICATION_USER);
+        // An older token of the APPLICATION_USER user type, which is not preserved on password update.
+        AccessTokenDO olderApplicationUserToken = buildAccessTokenDO("olderApplicationUserToken", clientId,
+                authenticatedUser, OAuthConstants.UserType.APPLICATION_USER);
+
+        OAuthTokenPersistenceFactory mockOAuthTokenPersistenceFactory = mock(OAuthTokenPersistenceFactory.class);
+        when(OAuthTokenPersistenceFactory.getInstance()).thenReturn(mockOAuthTokenPersistenceFactory);
+        AccessTokenDAO mockAccessTokenDAO = mock(AccessTokenDAO.class);
+        when(mockOAuthTokenPersistenceFactory.getAccessTokenDAOImpl(anyString())).thenReturn(mockAccessTokenDAO);
+        when(mockAccessTokenDAO.getAccessTokens(anyString(), anyString(), any(AuthenticatedUser.class),
+                nullable(String.class), anyBoolean()))
+                .thenReturn(new HashSet<>(Arrays.asList(applicationToken, applicationUserToken,
+                        olderApplicationUserToken)));
+        when(mockAccessTokenDAO.getLatestAccessToken(eq(clientId), anyString(), any(AuthenticatedUser.class),
+                nullable(String.class), eq("default"), eq(OAuthConstants.TokenBindings.NONE), eq(true),
+                eq(otherUserType))).thenReturn(applicationToken);
+        when(mockAccessTokenDAO.getLatestAccessToken(eq(clientId), anyString(), any(AuthenticatedUser.class),
+                nullable(String.class), eq("default"), eq(OAuthConstants.TokenBindings.NONE), eq(true),
+                eq(OAuthConstants.UserType.APPLICATION_USER)))
+                .thenReturn(daoIgnoresUserType ? applicationToken : applicationUserToken);
+
+        when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
+                any())).thenReturn("someCacheKey");
+        when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
+                any(), any())).thenReturn("someCacheKey");
+        idpManagementUtil.when(() -> IdPManagementUtil.getPreserveCurrentSessionAtPasswordUpdate(anyString()))
+                .thenReturn(preserveCurrentToken);
+        if (preserveCurrentToken) {
+            // The latest APPLICATION_USER token is the current token, which is preserved on password update.
+            IdentityUtil.threadLocalProperties.get().put(CURRENT_TOKEN_IDENTIFIER,
+                    applicationUserToken.getTokenId());
+        }
+
+        try (MockedStatic<AccessTokenEventUtil> mockedEventUtil = mockStatic(AccessTokenEventUtil.class)) {
+            mockedEventUtil
+                    .when(() -> AccessTokenEventUtil.publishTokenRevokeEvent(anySet(), any(AuthenticatedUser.class)))
+                    .thenAnswer(invocation -> null);
+
+            assertTrue(OAuthUtil.revokeTokens(username, userStoreManager, roleId), "Token revocation failed.");
+            verify(mockAccessTokenDAO, times(1)).revokeAccessTokens(
+                    eq(new String[]{applicationToken.getAccessToken()}), anyBoolean());
+            verify(mockAccessTokenDAO, times(preserveCurrentToken || daoIgnoresUserType ? 0 : 1))
+                    .revokeAccessTokens(eq(new String[]{applicationUserToken.getAccessToken()}), anyBoolean());
+        } finally {
+            IdentityUtil.threadLocalProperties.get().remove(CURRENT_TOKEN_IDENTIFIER);
+        }
+    }
+
+    @Test
+    public void testClearOAuthCacheClearsTokensOfAllUserTypes() {
+
+        String consumerKey = "consumer-key";
+        String scope = "scope";
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setUserId("user-id");
+        authenticatedUser.setUserName("user");
+        authenticatedUser.setUserStoreDomain("PRIMARY");
+        authenticatedUser.setTenantDomain(CARBON_TENANT_DOMAIN);
+
+        String customUserType = "CUSTOM_USER_TYPE";
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedIDP(any(AuthenticatedUser.class))).thenReturn(LOCAL_IDP);
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any())).thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any(), any())).thenCallRealMethod();
+        // The user types of the tokens issued so far, including the custom user type of a grant handler.
+        oAuth2Util.when(OAuth2Util::getTokenUserTypes).thenReturn(new HashSet<>(Arrays.asList(
+                OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER, customUserType)));
+
+        List<OAuthCacheKey> cacheKeys = new ArrayList<>();
+        for (String userType : new String[]{null, OAuthConstants.UserType.APPLICATION,
+                OAuthConstants.UserType.APPLICATION_USER, customUserType}) {
+            cacheKeys.add(new OAuthCacheKey(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope,
+                    "user-id", LOCAL_IDP, OAuthConstants.TokenBindings.NONE,
+                    OAuthConstants.AuthorizedOrganization.NONE, userType)));
+        }
+        OAuthCache oAuthCache = OAuthCache.getInstance();
+        try {
+            for (OAuthCacheKey cacheKey : cacheKeys) {
+                getOAuthCache(cacheKey);
+                assertNotNull(oAuthCache.getValueFromCache(cacheKey),
+                        "Should give the cached value before cleaning it.");
+            }
+
+            OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser, scope, OAuthConstants.TokenBindings.NONE);
+
+            for (OAuthCacheKey cacheKey : cacheKeys) {
+                assertNull(oAuthCache.getValueFromCache(cacheKey),
+                        "Should clear the cached value against the cache key: " + cacheKey.getCacheKeyString());
+            }
+        } finally {
+            oAuthCache.clear(-1234);
+        }
+    }
+
+    @Test
+    public void testClearOAuthCacheWithUserTypeClearsTokensOfUserType() {
+
+        String consumerKey = "consumer-key";
+        String scope = "scope";
+        String customUserType = "CUSTOM_USER_TYPE";
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setUserId("user-id");
+        authenticatedUser.setUserName("user");
+        authenticatedUser.setUserStoreDomain("PRIMARY");
+        authenticatedUser.setTenantDomain(CARBON_TENANT_DOMAIN);
+
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedIDP(any(AuthenticatedUser.class))).thenReturn(LOCAL_IDP);
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any())).thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any(), any())).thenCallRealMethod();
+
+        OAuthCacheKey customUserTypeCacheKey = new OAuthCacheKey(
+                OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, "user-id", LOCAL_IDP,
+                        OAuthConstants.TokenBindings.NONE, OAuthConstants.AuthorizedOrganization.NONE,
+                        customUserType));
+        OAuthCacheKey applicationCacheKey = new OAuthCacheKey(
+                OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, "user-id", LOCAL_IDP,
+                        OAuthConstants.TokenBindings.NONE, OAuthConstants.AuthorizedOrganization.NONE,
+                        OAuthConstants.UserType.APPLICATION));
+        OAuthCache oAuthCache = OAuthCache.getInstance();
+        try {
+            getOAuthCache(customUserTypeCacheKey);
+            getOAuthCache(applicationCacheKey);
+
+            // The cache entry of the token's user type is cleared, even if the user type is not known on this node.
+            OAuthUtil.clearOAuthCacheWithUserType(consumerKey, authenticatedUser, scope,
+                    OAuthConstants.TokenBindings.NONE, customUserType);
+
+            assertNull(oAuthCache.getValueFromCache(customUserTypeCacheKey),
+                    "Should clear the cached value of the token's user type.");
+            assertNotNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                    "Should not clear the cached value of another user type.");
+        } finally {
+            oAuthCache.clear(-1234);
+        }
+    }
+
+    @Test
+    public void testClearOAuthCacheForUserClearsKeysOfEarlierVersions() {
+
+        String consumerKey = "consumer-key";
+        String scope = "scope";
+        String binding = "binding-reference";
+        String customUserType = "CUSTOM_USER_TYPE";
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setUserId("user-id");
+        authenticatedUser.setUserName("user");
+        authenticatedUser.setUserStoreDomain("PRIMARY");
+        authenticatedUser.setTenantDomain(CARBON_TENANT_DOMAIN);
+
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedIDP(any(AuthenticatedUser.class))).thenReturn(LOCAL_IDP);
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserId(any(), any(), any(), any(), any()))
+                .thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any())).thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any(), any())).thenCallRealMethod();
+
+        // The keys built by OAuth2Util.buildCacheKeyStringForToken(..., binding, userType) of earlier versions, which
+        // do not have the authorized organization.
+        String legacyKey = OAuth2Util.buildCacheKeyStringForTokenWithUserId(consumerKey, scope, "user-id", LOCAL_IDP,
+                binding);
+        OAuthCacheKey customUserTypeCacheKey = new OAuthCacheKey(legacyKey + ":" + customUserType);
+        OAuthCacheKey untypedCacheKey = new OAuthCacheKey(legacyKey);
+        OAuthCacheKey applicationCacheKey = new OAuthCacheKey(legacyKey + ":" + OAuthConstants.UserType.APPLICATION);
+        OAuthCache oAuthCache = OAuthCache.getInstance();
+        try {
+            getOAuthCache(customUserTypeCacheKey);
+            getOAuthCache(untypedCacheKey);
+            getOAuthCache(applicationCacheKey);
+
+            OAuthUtil.clearOAuthCache(consumerKey, (User) authenticatedUser, scope, binding, customUserType);
+
+            assertNull(oAuthCache.getValueFromCache(customUserTypeCacheKey),
+                    "Should clear the cached value of the user type, cached against the key of earlier versions.");
+            assertNull(oAuthCache.getValueFromCache(untypedCacheKey),
+                    "Should clear the cached value without a user type, cached against the key of earlier versions.");
+            assertNotNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                    "Should not clear the cached value of another user type.");
+
+            // A blank user type clears the entries of all user types.
+            OAuthUtil.clearOAuthCache(consumerKey, (User) authenticatedUser, scope, binding, null);
+            assertNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                    "Should clear the cached values of all user types for a blank user type.");
+        } finally {
+            oAuthCache.clear(-1234);
+        }
+    }
+
+    @Test
+    public void testClearOAuthCacheTakesLastArgumentAsOrganizationOrUserType() {
+
+        String consumerKey = "consumer-key";
+        String scope = "scope";
+        String customUserType = "CUSTOM_USER_TYPE";
+        String organizationId = "10084a8d-113f-4211-a0d5-efe36b082211";
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser();
+        authenticatedUser.setUserId("user-id");
+        authenticatedUser.setUserName("user");
+        authenticatedUser.setUserStoreDomain("PRIMARY");
+        authenticatedUser.setTenantDomain(CARBON_TENANT_DOMAIN);
+
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedIDP(any(AuthenticatedUser.class))).thenReturn(LOCAL_IDP);
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any())).thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                any(), any(), any())).thenCallRealMethod();
+
+        // A token of a custom user type not bound to an organization, as cleared by callers that pass the user type.
+        OAuthCacheKey customUserTypeCacheKey = new OAuthCacheKey(
+                OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, "user-id", LOCAL_IDP,
+                        OAuthConstants.TokenBindings.NONE, OAuthConstants.AuthorizedOrganization.NONE,
+                        customUserType));
+        // A token bound to an organization, as cleared by callers that pass the organization.
+        OAuthCacheKey organizationCacheKey = new OAuthCacheKey(
+                OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, "user-id", LOCAL_IDP,
+                        OAuthConstants.TokenBindings.NONE, organizationId,
+                        OAuthConstants.UserType.APPLICATION_USER));
+        // A token of another user type, which must not be cleared.
+        OAuthCacheKey applicationCacheKey = new OAuthCacheKey(
+                OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, "user-id", LOCAL_IDP,
+                        OAuthConstants.TokenBindings.NONE, OAuthConstants.AuthorizedOrganization.NONE,
+                        OAuthConstants.UserType.APPLICATION));
+        OAuthCache oAuthCache = OAuthCache.getInstance();
+        try {
+            getOAuthCache(customUserTypeCacheKey);
+            getOAuthCache(organizationCacheKey);
+            getOAuthCache(applicationCacheKey);
+
+            OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser, scope, OAuthConstants.TokenBindings.NONE,
+                    customUserType);
+            assertNull(oAuthCache.getValueFromCache(customUserTypeCacheKey),
+                    "Should clear the cached value of the user type given as the last argument.");
+
+            OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser, scope, OAuthConstants.TokenBindings.NONE,
+                    organizationId);
+            assertNull(oAuthCache.getValueFromCache(organizationCacheKey),
+                    "Should clear the cached value of the organization given as the last argument.");
+
+            assertNotNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                    "Should not clear the cached value of another user type.");
+
+            // A blank last argument, such as the user type of a token without one, clears all the user types of the
+            // tokens not bound to an organization.
+            for (String blankValue : new String[]{null, ""}) {
+                getOAuthCache(applicationCacheKey);
+                OAuthUtil.clearOAuthCache(consumerKey, authenticatedUser, scope, OAuthConstants.TokenBindings.NONE,
+                        blankValue);
+                assertNull(oAuthCache.getValueFromCache(applicationCacheKey),
+                        "Should clear the cached values of all user types for a blank last argument.");
+            }
+        } finally {
+            oAuthCache.clear(-1234);
+        }
+    }
+
+    private AccessTokenDO buildAccessTokenDO(String accessToken, String clientId, AuthenticatedUser user,
+                                             String userType) {
+
+        AccessTokenDO accessTokenDO = new AccessTokenDO();
+        accessTokenDO.setAccessToken(accessToken);
+        accessTokenDO.setTokenId(accessToken + "-id");
+        accessTokenDO.setConsumerKey(clientId);
+        accessTokenDO.setScope(new String[]{"default"});
+        accessTokenDO.setAuthzUser(user);
+        accessTokenDO.setTokenType(userType);
+        return accessTokenDO;
     }
 
     @Test
@@ -468,6 +818,8 @@ public class OAuthUtilTest {
 
         when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
                 any())).thenReturn("someCacheKey");
+        when(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(), any(),
+                any(), any())).thenReturn("someCacheKey");
 
         idpManagementUtil.when(() -> IdPManagementUtil.getPreserveCurrentSessionAtPasswordUpdate(anyString()))
                 .thenReturn(false);

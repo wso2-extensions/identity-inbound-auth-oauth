@@ -90,6 +90,7 @@ import org.wso2.carbon.utils.multitenancy.MultitenantUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -245,28 +246,53 @@ public final class OAuthUtil {
     @Deprecated
     public static void clearOAuthCache(String consumerKey, User authorizedUser, String scope) {
 
-        String authenticatedIDP;
         if (authorizedUser instanceof AuthenticatedUser) {
             clearOAuthCache(consumerKey, (AuthenticatedUser) authorizedUser, scope);
-        } else {
-            authenticatedIDP = null;
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("User object is not an instance of AuthenticatedUser therefore cannot resolve " +
-                        "authenticatedIDP name.");
-            }
-            AuthenticatedUser authenticatedUser = new AuthenticatedUser(authorizedUser);
-            String userId;
-            try {
-                userId = authenticatedUser.getUserId();
-            } catch (UserIdNotFoundException e) {
-                // Masking getLoggableUserId as it will return the username because the user id is not available.
-                LOG.error("User id cannot be found for user: " + authorizedUser.getLoggableMaskedUserId());
-                return;
-            }
-            clearOAuthCache(consumerKey, userId, scope);
-            clearOAuthCacheWithAuthenticatedIDP(consumerKey, userId, scope, authenticatedIDP,
-                    authenticatedUser.getTenantDomain());
+            return;
         }
+        // The user type of the token is not known, hence the entries of all user types are cleared.
+        for (String userType : OAuth2Util.getTokenUserTypes()) {
+            clearOAuthCacheWithUserType(consumerKey, authorizedUser, scope, userType);
+        }
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type for the given client, user and scope.
+     *
+     * @param consumerKey    Client id of the application the token issued to.
+     * @param authorizedUser Authorized user.
+     * @param scope          Scope string.
+     * @param userType       User type of the token. If blank, the entries of all user types are cleared.
+     * @deprecated use {@link #clearOAuthCacheWithUserType(String, AuthenticatedUser, String, String)} instead.
+     */
+    @Deprecated
+    public static void clearOAuthCacheWithUserType(String consumerKey, User authorizedUser, String scope,
+                                                   String userType) {
+
+        if (authorizedUser instanceof AuthenticatedUser) {
+            clearOAuthCacheWithUserType(consumerKey, (AuthenticatedUser) authorizedUser, scope, userType);
+            return;
+        }
+        if (StringUtils.isBlank(userType)) {
+            clearOAuthCache(consumerKey, authorizedUser, scope);
+            return;
+        }
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("User object is not an instance of AuthenticatedUser therefore cannot resolve " +
+                    "authenticatedIDP name.");
+        }
+        AuthenticatedUser authenticatedUser = new AuthenticatedUser(authorizedUser);
+        String userId;
+        try {
+            userId = authenticatedUser.getUserId();
+        } catch (UserIdNotFoundException e) {
+            // Masking getLoggableUserId as it will return the username because the user id is not available.
+            LOG.error("User id cannot be found for user: " + authorizedUser.getLoggableMaskedUserId());
+            return;
+        }
+        clearOAuthCacheWithUserType(consumerKey, userId, scope, userType);
+        clearOAuthCacheWithAuthenticatedIDP(consumerKey, userId, scope, null, authenticatedUser.getTenantDomain(),
+                userType);
     }
 
     /**
@@ -278,6 +304,27 @@ public final class OAuthUtil {
      */
     public static void clearOAuthCache(String consumerKey, AuthenticatedUser authorizedUser, String scope) {
 
+        // The user type of the token is not known, hence the entries of all user types are cleared.
+        for (String userType : OAuth2Util.getTokenUserTypes()) {
+            clearOAuthCacheWithUserType(consumerKey, authorizedUser, scope, userType);
+        }
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type for the given client, user and scope.
+     *
+     * @param consumerKey    Client id of the application the token issued to.
+     * @param authorizedUser Authorized user.
+     * @param scope          Scope string.
+     * @param userType       User type of the token. If blank, the entries of all user types are cleared.
+     */
+    public static void clearOAuthCacheWithUserType(String consumerKey, AuthenticatedUser authorizedUser, String scope,
+                                                   String userType) {
+
+        if (StringUtils.isBlank(userType)) {
+            clearOAuthCache(consumerKey, authorizedUser, scope);
+            return;
+        }
         String authenticatedIDP = OAuth2Util.getAuthenticatedIDP(authorizedUser);
 
         String userId;
@@ -288,7 +335,40 @@ public final class OAuthUtil {
             return;
         }
         clearOAuthCacheWithAuthenticatedIDP(consumerKey, userId, scope, authenticatedIDP,
-                authorizedUser.getTenantDomain());
+                authorizedUser.getTenantDomain(), userType);
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type, cached against the client, user, scope and
+     * authenticated IdP.
+     *
+     * @param consumerKey      Consumer key.
+     * @param authorizedUser   Authorized user's tenant qualified and user store domain qualified username.
+     * @param scope            Scope.
+     * @param authenticatedIDP Authenticated IdP.
+     * @param userType         User type of the token. If blank, the entries of all user types are cleared.
+     * @deprecated use {@link #clearOAuthCacheWithUserType(String, AuthenticatedUser, String, String)} instead.
+     */
+    @Deprecated
+    public static void clearOAuthCacheWithUserType(String consumerKey, String authorizedUser, String scope,
+                                                   String authenticatedIDP, String userType) {
+
+        if (StringUtils.isBlank(userType)) {
+            for (String tokenUserType : OAuth2Util.getTokenUserTypes()) {
+                clearOAuthCacheWithUserType(consumerKey, authorizedUser, scope, authenticatedIDP, tokenUserType);
+            }
+            return;
+        }
+        // The keys are built against the user id of the user. Also clear the key without the user type, used
+        // for the tokens of any user type which is not known and by earlier versions.
+        String cacheKeyString = OAuth2Util.buildCacheKeyStringForToken(consumerKey, scope, authorizedUser,
+                authenticatedIDP);
+        if (cacheKeyString == null) {
+            return;
+        }
+        clearOAuthCache(cacheKeyString);
+        clearOAuthCache(OAuth2Util.buildCacheKeyStringForTokenWithUserType(consumerKey, scope, authorizedUser,
+                authenticatedIDP, userType));
     }
 
     /**
@@ -320,9 +400,55 @@ public final class OAuthUtil {
                 LOG.error("User id cannot be found for user: " + authorizedUser.getLoggableMaskedUserId());
                 return;
             }
-            clearOAuthCache(consumerKey, userId, scope);
+            // The user type of the token is not known, hence the entries of all user types are cleared.
+            for (String userType : OAuth2Util.getTokenUserTypes()) {
+                clearOAuthCache(consumerKey, authorizedUser, scope, tokenBindingReference, userType);
+            }
             clearOAuthCache(buildCacheKeyStringForToken(consumerKey, scope, userId, null,
                     tokenBindingReference));
+        }
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type, based on the application, authorized user,
+     * scope list and token binding reference.
+     *
+     * @param consumerKey           Client id of the application the token issued to.
+     * @param authorizedUser        Authorized user.
+     * @param scope                 Scope list.
+     * @param tokenBindingReference Token binding reference.
+     * @param userType              User type of the token. If blank, the entries of all user types are cleared.
+     * @deprecated use {@link #clearOAuthCacheWithUserType(String, AuthenticatedUser, String, String, String)}
+     * instead.
+     */
+    @Deprecated
+    public static void clearOAuthCache(String consumerKey, User authorizedUser, String scope,
+                                       String tokenBindingReference, String userType) {
+
+        AuthenticatedUser authenticatedUser = authorizedUser instanceof AuthenticatedUser ?
+                (AuthenticatedUser) authorizedUser : new AuthenticatedUser(authorizedUser);
+        clearOAuthCacheWithUserType(consumerKey, authenticatedUser, scope, tokenBindingReference, userType);
+
+        // Also clear the keys without the authorized organization, built by
+        // OAuth2Util.buildCacheKeyStringForToken(String, String, String, String, String, String) of earlier versions.
+        String userId;
+        try {
+            userId = authenticatedUser.getUserId();
+        } catch (UserIdNotFoundException e) {
+            LOG.error("User id cannot be found for user: " + authenticatedUser.getLoggableMaskedUserId());
+            return;
+        }
+        String cacheKeyString = OAuth2Util.buildCacheKeyStringForTokenWithUserId(consumerKey, scope, userId,
+                OAuth2Util.getAuthenticatedIDP(authenticatedUser), tokenBindingReference);
+        String tenantDomain = authenticatedUser.getTenantDomain();
+        clearOAuthCacheByTenant(cacheKeyString, tenantDomain);
+        Collection<String> userTypes = StringUtils.isNotBlank(userType) ? Collections.singleton(userType) :
+                OAuth2Util.getTokenUserTypes();
+        for (String tokenUserType : userTypes) {
+            if (!(authorizedUser instanceof AuthenticatedUser)) {
+                clearOAuthCacheWithUserType(consumerKey, userId, scope, tokenUserType);
+            }
+            clearOAuthCacheByTenant(cacheKeyString + ":" + tokenUserType, tenantDomain);
         }
     }
 
@@ -343,16 +469,76 @@ public final class OAuthUtil {
 
 
     /**
-     * Clear OAuth cache based on the application, authorized user, scope list and token binding reference.
+     * Clear OAuth cache based on the application, authorized user, scope list, token binding reference and
+     * authorized organization or user type.
+     * <p>
+     * The last argument is the authorized organization of the token. Versions without organization bound tokens
+     * offer {@link #clearOAuthCache(String, User, String, String, String)}, whose last argument is the user type of
+     * the token, and calls to it made with an {@link AuthenticatedUser} resolve to this method. Hence, a value
+     * other than {@link OAuthConstants.AuthorizedOrganization#NONE} is used as both:
+     * <ul>
+     *     <li>the authorized organization, clearing the entries of all user types of the organization, and</li>
+     *     <li>the user type, clearing the entry of the user type of the tokens not bound to an organization.</li>
+     * </ul>
+     * A blank value is taken as {@link OAuthConstants.AuthorizedOrganization#NONE}, clearing the entries of all user
+     * types of the tokens not bound to an organization.
+     * Clearing an entry that does not exist has no effect. To clear the entry of a given user type of an
+     * organization, use {@link #clearOAuthCacheWithUserType(String, AuthenticatedUser, String, String, String,
+     * String)}.
+     *
+     * @param consumerKey                       Client id of the application the token issued to.
+     * @param authorizedUser                    Authorized user.
+     * @param scope                             Scope list.
+     * @param tokenBindingReference             Token binding reference.
+     * @param authorizedOrganizationOrUserType  Authorized organization, or the user type of a token not bound to an
+     *                                          organization.
+     */
+    public static void clearOAuthCache(String consumerKey, AuthenticatedUser authorizedUser, String scope,
+                                       String tokenBindingReference, String authorizedOrganizationOrUserType) {
+
+        if (StringUtils.isBlank(authorizedOrganizationOrUserType)) {
+            authorizedOrganizationOrUserType = OAuthConstants.AuthorizedOrganization.NONE;
+        }
+        // The user type of the token is not known, hence the entries of all user types are cleared.
+        clearOAuthCacheWithUserType(consumerKey, authorizedUser, scope, tokenBindingReference,
+                authorizedOrganizationOrUserType, null);
+        if (!OAuthConstants.AuthorizedOrganization.NONE.equals(authorizedOrganizationOrUserType)) {
+            clearOAuthCacheWithUserType(consumerKey, authorizedUser, scope, tokenBindingReference,
+                    OAuthConstants.AuthorizedOrganization.NONE, authorizedOrganizationOrUserType);
+        }
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type, based on the application, authorized user,
+     * scope list and token binding reference.
+     *
+     * @param consumerKey           Client id of the application the token issued to.
+     * @param authorizedUser        Authorized user.
+     * @param scope                 Scope list.
+     * @param tokenBindingReference Token binding reference.
+     * @param userType              User type of the token. If blank, the entries of all user types are cleared.
+     */
+    public static void clearOAuthCacheWithUserType(String consumerKey, AuthenticatedUser authorizedUser, String scope,
+                                                   String tokenBindingReference, String userType) {
+
+        clearOAuthCacheWithUserType(consumerKey, authorizedUser, scope, tokenBindingReference,
+                OAuthConstants.AuthorizedOrganization.NONE, userType);
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type, based on the application, authorized user,
+     * scope list, token binding reference and authorized organization.
      *
      * @param consumerKey            Client id of the application the token issued to.
      * @param authorizedUser         Authorized user.
      * @param scope                  Scope list.
      * @param tokenBindingReference  Token binding reference.
      * @param authorizedOrganization Authorized organization.
+     * @param userType               User type of the token. If blank, the entries of all user types are cleared.
      */
-    public static void clearOAuthCache(String consumerKey, AuthenticatedUser authorizedUser, String scope,
-                                       String tokenBindingReference, String authorizedOrganization) {
+    public static void clearOAuthCacheWithUserType(String consumerKey, AuthenticatedUser authorizedUser, String scope,
+                                                   String tokenBindingReference, String authorizedOrganization,
+                                                   String userType) {
 
         String authenticatedIDP = OAuth2Util.getAuthenticatedIDP(authorizedUser);
 
@@ -369,8 +555,16 @@ public final class OAuthUtil {
         if (authorizedUser.getAccessingOrganization() != null) {
             authorizedOrganization = authorizedUser.getAccessingOrganization();
         }
+        // Also clear the key without the user type, used for the tokens of any user type which is not known and by
+        // earlier versions.
         clearOAuthCacheByTenant(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, userId,
                 authenticatedIDP, tokenBindingReference, authorizedOrganization), tenantDomain);
+        Collection<String> userTypes = StringUtils.isNotBlank(userType) ? Collections.singleton(userType) :
+                OAuth2Util.getTokenUserTypes();
+        for (String tokenUserType : userTypes) {
+            clearOAuthCacheByTenant(OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(consumerKey, scope, userId,
+                    authenticatedIDP, tokenBindingReference, authorizedOrganization, tokenUserType), tenantDomain);
+        }
     }
 
 
@@ -410,6 +604,46 @@ public final class OAuthUtil {
 
         clearOAuthCacheByTenant(consumerKey + ":" + authorizedUserId + ":" + scope + ":" + authenticatedIDP,
                 tenantDomain);
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type, cached against the client, user and scope.
+     *
+     * @param consumerKey      Consumer key.
+     * @param authorizedUserId Authorized user id.
+     * @param scope            Scopes.
+     * @param userType         User type of the token.
+     */
+    private static void clearOAuthCacheWithUserType(String consumerKey, String authorizedUserId, String scope,
+                                                    String userType) {
+
+        // Also clear the key without the user type, used for the tokens of any user type which is not known and by
+        // earlier versions.
+        clearOAuthCache(consumerKey, authorizedUserId, scope);
+        clearOAuthCache(OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(consumerKey, scope,
+                authorizedUserId, userType));
+    }
+
+    /**
+     * Clear the OAuth cache entry of the token of the given user type, cached against the client, user, scope and
+     * authenticated IdP.
+     *
+     * @param consumerKey      Consumer key.
+     * @param authorizedUserId Authorized user id.
+     * @param scope            Scopes.
+     * @param authenticatedIDP Authenticated IdP.
+     * @param tenantDomain     Tenant domain of the user.
+     * @param userType         User type of the token.
+     */
+    private static void clearOAuthCacheWithAuthenticatedIDP(String consumerKey, String authorizedUserId, String scope,
+                                                            String authenticatedIDP, String tenantDomain,
+                                                            String userType) {
+
+        // Also clear the key without the user type, used for the tokens of any user type which is not known and by
+        // earlier versions.
+        clearOAuthCacheWithAuthenticatedIDP(consumerKey, authorizedUserId, scope, authenticatedIDP, tenantDomain);
+        clearOAuthCacheByTenant(OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(consumerKey, scope,
+                authorizedUserId, authenticatedIDP, userType), tenantDomain);
     }
 
     /**
@@ -1012,6 +1246,8 @@ public final class OAuthUtil {
                 }
 
                 Set<String> scopes = new HashSet<>();
+                // User types of the tokens, so that the latest token of each user type is revoked.
+                Set<String> userTypes = new HashSet<>();
                 List<AccessTokenDO> accessTokens = new ArrayList<>();
                 boolean tokenBindingEnabled = false;
                 boolean isOrganizationUserTokenRevocation = StringUtils.isNotEmpty(
@@ -1038,16 +1274,19 @@ public final class OAuthUtil {
                             currentTokenReference)) {
                         continue;
                     }
-                    OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                            OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference);
-                    OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                            OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference);
-                    OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                            OAuth2Util.buildScopeString(accessTokenDO.getScope()));
+                    OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
+                            OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference,
+                            accessTokenDO.getTokenType());
+                    OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
+                            OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference,
+                            accessTokenDO.getTokenType());
+                    OAuthUtil.clearOAuthCacheWithUserType(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser(),
+                            OAuth2Util.buildScopeString(accessTokenDO.getScope()), accessTokenDO.getTokenType());
                     OAuthUtil.clearOAuthCache(accessTokenDO.getConsumerKey(), accessTokenDO.getAuthzUser());
                     OAuthUtil.clearOAuthCache(accessTokenDO);
                     // Get unique scopes list
                     scopes.add(OAuth2Util.buildScopeString(accessTokenDO.getScope()));
+                    userTypes.add(accessTokenDO.getTokenType());
                     accessTokens.add(accessTokenDO);
                 }
 
@@ -1058,7 +1297,10 @@ public final class OAuthUtil {
                     if (LOG.isDebugEnabled()) {
                         LOG.debug("Revoke latest tokens with scopes for the clientId: " + clientId);
                     }
-                    revokeLatestTokensWithScopes(scopes, clientId, appTenantDomain, authenticatedUser);
+                    // The latest token of a user type can be the current token that is preserved on password update.
+                    String preservedTokenId = isTokenPreservingAtPasswordUpdateEnabled ? currentTokenReference : null;
+                    revokeLatestTokensWithScopes(scopes, userTypes, clientId, appTenantDomain, authenticatedUser,
+                            preservedTokenId);
                 } else {
                     // If the hashed token is enabled, there can be multiple active tokens with a user with same scope.
                     // Also, if token binding is enabled, there can be multiple active tokens for the same user, scope
@@ -1096,8 +1338,8 @@ public final class OAuthUtil {
                             && StringUtils.equals(gracefulToken.getTokenId(), currentTokenReference)) {
                         continue;
                     }
-                    OAuthUtil.clearOAuthCache(gracefulToken.getConsumerKey(), gracefulToken.getAuthzUser(),
-                            OAuth2Util.buildScopeString(gracefulToken.getScope()));
+                    OAuthUtil.clearOAuthCacheWithUserType(gracefulToken.getConsumerKey(), gracefulToken.getAuthzUser(),
+                            OAuth2Util.buildScopeString(gracefulToken.getScope()), gracefulToken.getTokenType());
                     OAuthUtil.clearOAuthCache(gracefulToken.getConsumerKey(), gracefulToken.getAuthzUser());
                     OAuthUtil.clearOAuthCache(gracefulToken);
                     RefreshTokenCache.getInstance().clearCacheEntry(
@@ -1351,39 +1593,64 @@ public final class OAuthUtil {
         }
     }
 
-    private static void revokeLatestTokensWithScopes(Set<String> scopes, String clientId, String appTenantDomain,
-                                                        AuthenticatedUser authenticatedUser) throws
-            UserStoreException {
+    /**
+     * Revoke the latest token of each of the given scopes and user types.
+     *
+     * @param scopes            Scopes of the tokens.
+     * @param userTypes         User types of the tokens. A null user type looks up the latest token of any user type.
+     * @param clientId          Client id.
+     * @param appTenantDomain   Tenant domain of the application.
+     * @param authenticatedUser User of the tokens.
+     * @param preservedTokenId  Id of the token that should not be revoked, as it is preserved on password update.
+     *                          Null if no token is preserved.
+     * @throws UserStoreException If an error occurs while revoking the tokens.
+     */
+    private static void revokeLatestTokensWithScopes(Set<String> scopes, Set<String> userTypes, String clientId,
+                                                     String appTenantDomain, AuthenticatedUser authenticatedUser,
+                                                     String preservedTokenId) throws UserStoreException {
 
+        // A DAO that does not filter by user type returns the same token for every user type. Track the revoked
+        // tokens so that such a token is not revoked twice.
+        Set<String> revokedTokens = new HashSet<>();
         for (String scope : scopes) {
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("Revoking tokens for the scope: " + scope);
-            }
-            AccessTokenDO scopedToken = null;
-            try {
-                // Retrieve latest access token for particular client, user and scope combination
-                // if its ACTIVE or EXPIRED.
-                scopedToken = OAuthTokenPersistenceFactory.getInstance().getAccessTokenDAOImpl(clientId)
-                        .getLatestAccessToken(clientId, appTenantDomain, authenticatedUser,
-                                authenticatedUser.getUserStoreDomain(), scope, NONE, true);
-            } catch (IdentityOAuth2Exception e) {
-                String errorMsg = "Error occurred while retrieving latest access token issued for Client ID : " +
-                        clientId + ", User ID : " + authenticatedUser + " and Scope : " + scope;
-                LOG.error(errorMsg, e);
-                throw new UserStoreException(e);
-            }
-            if (scopedToken != null) {
+            for (String userType : userTypes) {
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("Revoking tokens for the scope: " + scope + " and user type: " + userType);
+                }
+                AccessTokenDO scopedToken = null;
                 try {
-                    // Revoking token from database
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("Revoking latest scoped token from database");
-                    }
-                    revokeTokens(Collections.singletonList(scopedToken));
+                    // Retrieve latest access token for particular client, user, scope and user type combination
+                    // if its ACTIVE or EXPIRED.
+                    scopedToken = OAuthTokenPersistenceFactory.getInstance().getAccessTokenDAOImpl(clientId)
+                            .getLatestAccessToken(clientId, appTenantDomain, authenticatedUser,
+                                    authenticatedUser.getUserStoreDomain(), scope, NONE, true, userType);
                 } catch (IdentityOAuth2Exception e) {
-                    String errorMsg = "Error occurred while revoking " + "Access Token : "
-                            + scopedToken.getAccessToken() + " for user " + authenticatedUser;
+                    String errorMsg = "Error occurred while retrieving latest access token issued for Client ID : " +
+                            clientId + ", User ID : " + authenticatedUser + ", Scope : " + scope + " and User Type : "
+                            + userType;
                     LOG.error(errorMsg, e);
                     throw new UserStoreException(e);
+                }
+                if (scopedToken != null && StringUtils.isNotEmpty(preservedTokenId) &&
+                        preservedTokenId.equals(scopedToken.getTokenId())) {
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("Skipping the revocation of the current token preserved on password update.");
+                    }
+                    continue;
+                }
+                if (scopedToken != null && revokedTokens.add(scopedToken.getAccessToken())) {
+                    try {
+                        // Revoking token from database
+                        if (LOG.isDebugEnabled()) {
+                            LOG.debug("Revoking latest scoped token from database");
+                        }
+                        revokeTokens(Collections.singletonList(scopedToken));
+                    } catch (IdentityOAuth2Exception e) {
+                        String errorMsg = "Error occurred while revoking " + "Access Token : "
+                                + scopedToken.getAccessToken() + " for user " + authenticatedUser;
+                        LOG.error(errorMsg, e);
+                        throw new UserStoreException(e);
+                    }
                 }
             }
         }

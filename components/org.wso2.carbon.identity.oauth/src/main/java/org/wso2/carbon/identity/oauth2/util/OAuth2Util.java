@@ -1028,6 +1028,88 @@ public class OAuth2Util {
     }
 
     /**
+     * Build the cache key string when storing token info of the given user type in cache.
+     *
+     * @param clientId              ClientId of the App.
+     * @param scope                 Scopes used.
+     * @param authorizedUser        Authorised user.
+     * @param authenticatedIDP      Authenticated IdP.
+     * @param tokenBindingReference Token binding reference.
+     * @param userType              User type of the token. If it is not one of {@link #getTokenUserTypes()}, it is not
+     *                              added to the key.
+     * @return Cache key string combining the input parameters.
+     * @deprecated use {@link #buildCacheKeyStringForTokenWithUserIdOrgId(String, String, String, String, String,
+     * String, String)} instead.
+     */
+    @Deprecated
+    public static String buildCacheKeyStringForToken(String clientId, String scope, String authorizedUser,
+                                                     String authenticatedIDP, String tokenBindingReference,
+                                                     String userType) {
+
+        return buildUserTypeAwareCacheKeyString(buildCacheKeyStringForToken(clientId, scope, authorizedUser,
+                authenticatedIDP, tokenBindingReference), userType);
+    }
+
+    /**
+     * Build the cache key string when storing token info of the given user type in cache, for the tokens cached
+     * against the client, scope, user and authenticated IdP.
+     *
+     * @param clientId         ClientId of the App.
+     * @param scope            Scopes used.
+     * @param authorizedUser   Authorised user.
+     * @param authenticatedIDP Authenticated IdP.
+     * @param userType         User type of the token. If it is not one of {@link #getTokenUserTypes()}, it is not
+     *                         added to the key.
+     * @return Cache key string combining the input parameters.
+     * @deprecated use {@link #buildCacheKeyStringForTokenWithUserIdAndUserType(String, String, String, String,
+     * String)} instead.
+     */
+    @Deprecated
+    public static String buildCacheKeyStringForTokenWithUserType(String clientId, String scope, String authorizedUser,
+                                                                 String authenticatedIDP, String userType) {
+
+        return buildUserTypeAwareCacheKeyString(buildCacheKeyStringForToken(clientId, scope, authorizedUser,
+                authenticatedIDP), userType);
+    }
+
+    /**
+     * Build the cache key string when storing token info of the given user type in cache, for the tokens cached
+     * against the client, scope and user.
+     *
+     * @param clientId       ClientId of the App.
+     * @param scope          Scopes used.
+     * @param authorizedUser Authorised user.
+     * @param userType       User type of the token. If it is not one of {@link #getTokenUserTypes()}, it is not
+     *                       added to the key.
+     * @return Cache key string combining the input parameters.
+     * @deprecated use {@link #buildCacheKeyStringForTokenWithUserIdAndUserType(String, String, String, String)}
+     * instead.
+     */
+    @Deprecated
+    public static String buildCacheKeyStringForTokenWithUserType(String clientId, String scope, String authorizedUser,
+                                                                 String userType) {
+
+        return buildUserTypeAwareCacheKeyString(buildCacheKeyStringForToken(clientId, scope, authorizedUser), userType);
+    }
+
+    /**
+     * Append the user type to a token cache key string, if it is one of {@link #getTokenUserTypes()}. Otherwise, the
+     * key is returned as it is. The key without the user type is always cleared along with the keys of the user types,
+     * hence the tokens of a user type which is not known are cleared as well.
+     *
+     * @param cacheKeyString Token cache key string.
+     * @param userType       User type of the token.
+     * @return Cache key string for the given user type.
+     */
+    private static String buildUserTypeAwareCacheKeyString(String cacheKeyString, String userType) {
+
+        if (cacheKeyString == null || !getTokenUserTypes().contains(userType)) {
+            return cacheKeyString;
+        }
+        return cacheKeyString + ":" + userType;
+    }
+
+    /**
      * Build the cache key string when storing token info in cache.
      *
      * @param clientId              ClientId of the App.
@@ -1071,6 +1153,81 @@ public class OAuth2Util {
             log.debug(String.format("Building cache key: %s to access OAuthCache.", oauthCacheKey));
         }
         return oauthCacheKey;
+    }
+
+    /**
+     * Build the cache key string when storing token info of the given user type in cache. A user can hold an active
+     * token of each user type (for example APPLICATION and APPLICATION_USER) for the same client, scope and user,
+     * hence the tokens are cached against separate keys.
+     *
+     * @param clientId               ClientId of the App.
+     * @param scope                  Scopes used.
+     * @param authorizedUserId       Authorised user.
+     * @param authenticatedIDP       Authenticated IdP.
+     * @param tokenBindingReference  Token binding reference.
+     * @param authorizedOrganization Authorized organization.
+     * @param userType               User type of the token. If it is not one of {@link #getTokenUserTypes()}, it is
+     *                               not added to the key.
+     * @return Cache key string combining the input parameters.
+     */
+    public static String buildCacheKeyStringForTokenWithUserIdOrgId(String clientId, String scope,
+                                                                    String authorizedUserId, String authenticatedIDP,
+                                                                    String tokenBindingReference,
+                                                                    String authorizedOrganization, String userType) {
+
+        String cacheKeyString = buildCacheKeyStringForTokenWithUserIdOrgId(clientId, scope, authorizedUserId,
+                authenticatedIDP, tokenBindingReference, authorizedOrganization);
+        return buildUserTypeAwareCacheKeyString(cacheKeyString, userType);
+    }
+
+    /**
+     * Build the cache key string when storing token info of the given user type in cache, for the tokens cached
+     * against the client, scope, user and authenticated IdP.
+     *
+     * @param clientId         ClientId of the App.
+     * @param scope            Scopes used.
+     * @param authorizedUserId Authorised user.
+     * @param authenticatedIDP Authenticated IdP.
+     * @param userType         User type of the token. If it is not one of {@link #getTokenUserTypes()}, it is not
+     *                         added to the key.
+     * @return Cache key string combining the input parameters.
+     */
+    public static String buildCacheKeyStringForTokenWithUserIdAndUserType(String clientId, String scope,
+                                                                          String authorizedUserId,
+                                                                          String authenticatedIDP, String userType) {
+
+        String cacheKeyString = buildCacheKeyStringForTokenWithUserId(clientId, scope, authorizedUserId,
+                authenticatedIDP);
+        return buildUserTypeAwareCacheKeyString(cacheKeyString, userType);
+    }
+
+    /**
+     * Build the cache key string when storing token info of the given user type in cache, for the tokens cached
+     * against the client, scope and user.
+     *
+     * @param clientId         ClientId of the App.
+     * @param scope            Scopes used.
+     * @param authorizedUserId Authorised user.
+     * @param userType         User type of the token. If it is not one of {@link #getTokenUserTypes()}, it is not
+     *                         added to the key.
+     * @return Cache key string combining the input parameters.
+     */
+    public static String buildCacheKeyStringForTokenWithUserIdAndUserType(String clientId, String scope,
+                                                                          String authorizedUserId, String userType) {
+
+        String cacheKeyString = clientId + ":" + authorizedUserId + ":" + scope;
+        return buildUserTypeAwareCacheKeyString(cacheKeyString, userType);
+    }
+
+    /**
+     * Get the user types of the tokens issued by the grant handlers, and the configured user types. The user types
+     * issued by the product, APPLICATION and APPLICATION_USER, are always included.
+     *
+     * @return Token user types.
+     */
+    public static Set<String> getTokenUserTypes() {
+
+        return OAuthServerConfiguration.getInstance().getTokenUserTypes();
     }
 
     /**
