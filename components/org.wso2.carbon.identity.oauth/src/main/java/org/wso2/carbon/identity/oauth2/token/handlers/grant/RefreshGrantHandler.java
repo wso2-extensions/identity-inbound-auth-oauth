@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2025, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2013-2026, WSO2 LLC. (http://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -89,6 +89,8 @@ import org.wso2.carbon.utils.DiagnosticLog;
 
 import java.sql.Timestamp;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -101,7 +103,6 @@ import static org.wso2.carbon.identity.oauth.common.OAuthConstants.GrantTypes.RE
 import static org.wso2.carbon.identity.oauth.common.OAuthConstants.REQUEST_BINDING_TYPE;
 import static org.wso2.carbon.identity.oauth.common.OAuthConstants.TokenBindings.NONE;
 import static org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration.JWT_TOKEN_TYPE;
-import static org.wso2.carbon.identity.oauth2.util.OAuth2Util.buildCacheKeyStringForTokenWithUserId;
 import static org.wso2.carbon.identity.oauth2.util.OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId;
 
 /**
@@ -241,7 +242,10 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
                     + tokReqMsgCtx.getAuthorizedUser().getLoggableMaskedUserId(), e);
         }
         String tokenBindingReference = getTokenBindingReference(tokReqMsgCtx);
-        synchronized ((consumerKey + ":" + authorizedUserId + ":" + scope + ":" + tokenBindingReference).intern()) {
+        // Same lock as token issuance in AbstractAuthorizationGrantHandler, as the new token replaces the latest token
+        // of its user type.
+        synchronized ((consumerKey + ":" + authorizedUserId + ":" + scope + ":" + tokenBindingReference + ":"
+                + accessTokenBean.getTokenType()).intern()) {
             // sets accessToken, refreshToken and validity data
             setTokenData(accessTokenBean, tokReqMsgCtx, validationBean, tokenReq, accessTokenBean.getIssuedTime());
             persistNewToken(tokReqMsgCtx, accessTokenBean, tokenReq.getClientId());
@@ -458,10 +462,14 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
                 throw new IdentityOAuth2Exception("User id not found for user:"
                         + validationBean.getAuthorizedUser().getLoggableMaskedUserId(), e);
             }
-            clearCache(tokenReq.getClientId(), userId,
-                    validationBean.getScope(), validationBean.getAccessToken(),
-                    validationBean.getAuthorizedUser().getFederatedIdPName(),
-                    validationBean.getTokenBindingReference(), validationBean.getAuthorizedUser().getTenantDomain());
+            String accessingOrganization = OAuthConstants.AuthorizedOrganization.NONE;
+            if (!StringUtils.isEmpty(validationBean.getAuthorizedUser().getAccessingOrganization())) {
+                accessingOrganization = validationBean.getAuthorizedUser().getAccessingOrganization();
+            }
+            clearCache(tokenReq.getClientId(), userId, validationBean.getScope(), validationBean.getAccessToken(),
+                    OAuth2Util.getAuthenticatedIDP(validationBean.getAuthorizedUser()),
+                    validationBean.getTokenBindingReference(), accessingOrganization,
+                    validationBean.getAuthorizedUser().getTenantDomain(), validationBean.getUserType());
         }
     }
 
@@ -617,10 +625,12 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
             if (!StringUtils.isEmpty(oldAccessToken.getAuthorizedUser().getAccessingOrganization())) {
                 accessingOrganization = oldAccessToken.getAuthorizedUser().getAccessingOrganization();
             }
-            String cacheKeyString = buildCacheKeyStringForTokenWithUserIdOrgId(clientId, scope, userId,
-                    authenticatedIDP, oldAccessToken.getTokenBindingReference(), accessingOrganization);
-            OAuthCacheKey oauthCacheKey = new OAuthCacheKey(cacheKeyString);
-            OAuthCache.getInstance().clearCacheEntry(oauthCacheKey, accessTokenBean.getAuthzUser().getTenantDomain());
+            clearAccessTokenFromOAuthCache(clientId, scope, userId, authenticatedIDP,
+                    oldAccessToken.getTokenBindingReference(), accessingOrganization,
+                    accessTokenBean.getAuthzUser().getTenantDomain(), oldAccessToken.getUserType());
+            OAuthCacheKey oauthCacheKey = new OAuthCacheKey(buildCacheKeyStringForTokenWithUserIdOrgId(clientId, scope,
+                    userId, authenticatedIDP, oldAccessToken.getTokenBindingReference(), accessingOrganization,
+                    accessTokenBean.getTokenType()));
 
             // Remove old access token from the AccessTokenCache
             if (oldAccessToken.getAccessToken() != null) {
@@ -740,21 +750,48 @@ public class RefreshGrantHandler extends AbstractAuthorizationGrantHandler {
     }
 
     private void clearCache(String clientId, String authorizedUserId, String[] scopes, String accessToken,
-                            String authenticatedIDP, String tokenBindingReference, String tenantDomain) {
-
-        String cacheKeyString = buildCacheKeyStringForTokenWithUserId(clientId, OAuth2Util.buildScopeString(scopes),
-                authorizedUserId, authenticatedIDP, tokenBindingReference);
+                            String authenticatedIDP, String tokenBindingReference, String accessingOrganization,
+                            String tenantDomain, String userType) {
 
         // Remove the old access token from the OAuthCache
-        OAuthCacheKey oauthCacheKey = new OAuthCacheKey(cacheKeyString);
-        OAuthCache.getInstance().clearCacheEntry(oauthCacheKey, tenantDomain);
+        clearAccessTokenFromOAuthCache(clientId, OAuth2Util.buildScopeString(scopes), authorizedUserId,
+                authenticatedIDP, tokenBindingReference, accessingOrganization, tenantDomain, userType);
 
         // Remove the old access token from the AccessTokenCache
         if (accessToken != null) {
             OAuthCacheKey accessTokenCacheKey = new OAuthCacheKey(accessToken);
             OAuthCache.getInstance().clearCacheEntry(accessTokenCacheKey, tenantDomain);
         }
+    }
 
+    /**
+     * Remove the cache entry of the old access token of the given user type from the OAuthCache. If the user type is
+     * not known (for example, for a non-persistent refresh token), the entries of all user types are removed.
+     *
+     * @param clientId              Client id.
+     * @param scope                 Scope.
+     * @param authorizedUserId      Authorized user id.
+     * @param authenticatedIDP      Authenticated IdP.
+     * @param tokenBindingReference Token binding reference.
+     * @param accessingOrganization Accessing organization of the user.
+     * @param tenantDomain          Tenant domain of the user.
+     * @param userType              User type of the old access token.
+     */
+    private void clearAccessTokenFromOAuthCache(String clientId, String scope, String authorizedUserId,
+                                                String authenticatedIDP, String tokenBindingReference,
+                                                String accessingOrganization, String tenantDomain, String userType) {
+
+        // The key without the user type, used for the tokens of any other user type and by earlier versions.
+        OAuthCache.getInstance().clearCacheEntry(new OAuthCacheKey(buildCacheKeyStringForTokenWithUserIdOrgId(clientId,
+                scope, authorizedUserId, authenticatedIDP, tokenBindingReference, accessingOrganization)),
+                tenantDomain);
+        Collection<String> userTypes = StringUtils.isNotBlank(userType) ? Collections.singleton(userType) :
+                OAuth2Util.getTokenUserTypes();
+        for (String tokenUserType : userTypes) {
+            OAuthCache.getInstance().clearCacheEntry(new OAuthCacheKey(buildCacheKeyStringForTokenWithUserIdOrgId(
+                    clientId, scope, authorizedUserId, authenticatedIDP, tokenBindingReference, accessingOrganization,
+                    tokenUserType)), tenantDomain);
+        }
     }
 
     /**

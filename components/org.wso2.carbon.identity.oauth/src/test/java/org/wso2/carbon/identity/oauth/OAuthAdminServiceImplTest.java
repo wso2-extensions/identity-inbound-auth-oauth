@@ -1034,7 +1034,10 @@ public class OAuthAdminServiceImplTest {
 
         try (MockedStatic<OAuthTokenPersistenceFactory> mockedOAuthTokenPersistenceFactory =
                      mockStatic(OAuthTokenPersistenceFactory.class);
-             MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class);
+             MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class, invocation ->
+                     // The cache key builders use this private method, which has to be real for the keys to be built.
+                     "buildUserTypeAwareCacheKeyString".equals(invocation.getMethod().getName()) ?
+                             invocation.callRealMethod() : Mockito.RETURNS_DEFAULTS.answer(invocation));
              MockedStatic<CryptoUtil> mockedCryptoUtil = mockStatic(CryptoUtil.class);
              MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class);
              MockedStatic<OAuthUtil> oAuthUtil = mockStatic(OAuthUtil.class)) {
@@ -1053,6 +1056,10 @@ public class OAuthAdminServiceImplTest {
             CryptoUtil mockCryptoUtilInstance = mock(CryptoUtil.class);
             mockedCryptoUtil.when(CryptoUtil::getDefaultCryptoUtil).thenReturn(mockCryptoUtilInstance);
             oAuth2Util.when(OAuth2Util::getPersistenceProcessor).thenReturn(tokenPersistenceProcessor);
+            oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(any(), any(), any(),
+                    any(), any())).thenCallRealMethod();
+            oAuth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserId(any(), any(), any(), any()))
+                    .thenCallRealMethod();
 
             if (expectException) {
                 when(mockCryptoUtilInstance.base64DecodeAndDecrypt(anyString())).thenThrow(new CryptoException());

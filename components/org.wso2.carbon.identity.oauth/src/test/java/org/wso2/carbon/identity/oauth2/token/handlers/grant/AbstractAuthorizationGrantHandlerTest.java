@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2017-2025, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2017-2026, WSO2 LLC. (http://www.wso2.com).
  *
- * WSO2 Inc. licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,13 +11,14 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
 
 package org.wso2.carbon.identity.oauth2.token.handlers.grant;
 
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -80,6 +81,7 @@ import org.wso2.carbon.identity.organization.management.service.exception.Organi
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -90,6 +92,7 @@ import java.util.UUID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -569,11 +572,223 @@ public class AbstractAuthorizationGrantHandlerTest {
                     eq(null),
                     eq("scope1 scope2"),
                     eq("NONE"),
-                    eq(false))).thenReturn(existingAccessTokenDO);
+                    eq(false),
+                    eq(OAuthConstants.UserType.APPLICATION_USER))).thenReturn(existingAccessTokenDO);
 
             OAuth2AccessTokenRespDTO tokenRespDTO = handler.issue(tokReqMsgCtx);
             assertNotNull(tokenRespDTO.getAccessToken());
             assertEquals(tokenRespDTO.getAccessToken(), existingAccessTokenDO.getAccessToken());
+        }
+    }
+
+    @DataProvider(name = "tokenUserTypeProvider")
+    public Object[][] tokenUserTypeProvider() {
+
+        return new Object[][]{{true, OAuthConstants.UserType.APPLICATION_USER},
+                {false, OAuthConstants.UserType.APPLICATION}};
+    }
+
+    @Test(dataProvider = "tokenUserTypeProvider")
+    public void testIssueLooksUpAndCachesExistingTokenOfSameUserType(boolean isOfTypeApplicationUser,
+                                                                     String userType) throws Exception {
+
+        // A user can hold a token of each user type for the same client and scope, for example the application
+        // owner's client credentials (APPLICATION) and password (APPLICATION_USER) tokens. The existing token is
+        // looked up and cached for the user type of the grant only.
+        AbstractAuthorizationGrantHandler userTypeHandler = new MockAuthzGrantHandler() {
+
+            @Override
+            public boolean isOfTypeApplicationUser() {
+
+                return isOfTypeApplicationUser;
+            }
+        };
+        userTypeHandler.init();
+
+        OAuth2AccessTokenReqDTO oAuth2AccessTokenReqDTO = new OAuth2AccessTokenReqDTO();
+        oAuth2AccessTokenReqDTO.setClientId(clientId);
+        oAuth2AccessTokenReqDTO.setGrantType(PASSWORD_GRANT);
+
+        AccessTokenDO existingAccessTokenDO = new AccessTokenDO();
+        existingAccessTokenDO.setAuthzUser(authenticatedUser);
+        existingAccessTokenDO.setScope(new String[]{"scope1", "scope2"});
+        existingAccessTokenDO.setAccessToken("existingAccessToken");
+        existingAccessTokenDO.setTokenState(TOKEN_STATE_ACTIVE);
+        existingAccessTokenDO.setConsumerKey(clientId);
+        existingAccessTokenDO.setTokenType(userType);
+
+        OAuthTokenReqMessageContext tokReqMsgCtx = new OAuthTokenReqMessageContext(oAuth2AccessTokenReqDTO);
+        tokReqMsgCtx.setAuthorizedUser(authenticatedUser);
+        tokReqMsgCtx.setScope(new String[]{"scope1", "scope2"});
+
+        try (MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class);
+             MockedStatic<OAuth2Util> oauth2Util = mockStatic(OAuth2Util.class, invocation ->
+                     // The cache key builders use this private method, which has to be real for the keys to be built.
+                     "buildUserTypeAwareCacheKeyString".equals(invocation.getMethod().getName()) ?
+                             invocation.callRealMethod() : Mockito.RETURNS_DEFAULTS.answer(invocation));
+             MockedStatic<OAuthTokenPersistenceFactory> factoryMock = mockStatic(OAuthTokenPersistenceFactory.class)) {
+
+            identityUtil.when(() -> IdentityUtil.getProperty(anyString())).thenReturn(Boolean.TRUE.toString());
+            identityUtil.when(() -> IdentityUtil.isTokenLoggable(anyString())).thenCallRealMethod();
+
+            OauthTokenIssuer oauthTokenIssuer = mock(OauthTokenIssuerImpl.class);
+            when(oauthTokenIssuer.getAccessTokenType()).thenReturn(OAuth2Constants.TokenTypes.OPAQUE);
+            oauth2Util.when(() -> OAuth2Util.getOAuthTokenIssuerForOAuthApp(eq(clientId))).thenReturn(oauthTokenIssuer);
+            oauth2Util.when(() -> OAuth2Util.getAppInformationByClientId(eq(clientId))).thenReturn(oAuthAppDO);
+            oauth2Util.when(() -> OAuth2Util.getAppInformationByClientId(eq(clientId), any())).thenReturn(oAuthAppDO);
+            oauth2Util.when(() -> OAuth2Util.buildScopeString(any())).thenCallRealMethod();
+            oauth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                    any(), any())).thenCallRealMethod();
+            oauth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                    any(), any(), any())).thenCallRealMethod();
+            oauth2Util.when(OAuth2Util::getTokenUserTypes).thenReturn(new HashSet<>(Arrays.asList(
+                    OAuthConstants.UserType.APPLICATION, OAuthConstants.UserType.APPLICATION_USER)));
+            oauth2Util.when(() -> OAuth2Util.getTokenExpireTimeMillis(eq(existingAccessTokenDO), eq(false)))
+                    .thenReturn(3600L);
+            oauth2Util.when(() -> OAuth2Util.getAccessTokenExpireMillis(eq(existingAccessTokenDO), eq(false)))
+                    .thenReturn(3600L);
+
+            OAuthCache mockOAuthCache = mock(OAuthCache.class);
+            userTypeHandler.oauthCache = mockOAuthCache;
+
+            OAuthTokenPersistenceFactory mockFactory = mock(OAuthTokenPersistenceFactory.class);
+            AccessTokenDAO mockAccessTokenDAO = mock(AccessTokenDAO.class);
+            factoryMock.when(OAuthTokenPersistenceFactory::getInstance).thenReturn(mockFactory);
+            when(mockFactory.getAccessTokenDAOImpl(anyString())).thenReturn(mockAccessTokenDAO);
+            when(mockAccessTokenDAO.getLatestAccessToken(eq(clientId), eq(authenticatedUser), eq(null),
+                    eq("scope1 scope2"), eq("NONE"), eq(false), eq(userType))).thenReturn(existingAccessTokenDO);
+
+            OAuth2AccessTokenRespDTO tokenRespDTO = userTypeHandler.issue(tokReqMsgCtx);
+            assertEquals(tokenRespDTO.getAccessToken(), existingAccessTokenDO.getAccessToken());
+
+            // The token read from the database is cached against the key of its user type.
+            ArgumentCaptor<OAuthCacheKey> cacheKeyCaptor = ArgumentCaptor.forClass(OAuthCacheKey.class);
+            verify(mockOAuthCache, atLeastOnce()).addToCacheOnRead(cacheKeyCaptor.capture(),
+                    eq(existingAccessTokenDO));
+            assertTrue(cacheKeyCaptor.getAllValues().stream()
+                            .anyMatch(cacheKey -> cacheKey.getCacheKeyString().endsWith(":" + userType)),
+                    "The token should be cached against the key of the user type: " + userType);
+        }
+    }
+
+    @DataProvider(name = "userTypeDecidedPerRequestProvider")
+    public Object[][] userTypeDecidedPerRequestProvider() {
+
+        // Whether the user type is configured, user type of the cached token, whether the cached token is used.
+        return new Object[][]{
+                {true, null, false},
+                {true, "CUSTOM_USER_TYPE", true},
+                {false, null, false},
+                {false, "CUSTOM_USER_TYPE", true},
+                // Another user type which is not configured shares the key without the user type.
+                {false, "OTHER_USER_TYPE", false}
+        };
+    }
+
+    @Test(dataProvider = "userTypeDecidedPerRequestProvider")
+    public void testIssueCachesTokenOfUserTypeDecidedPerRequest(boolean isUserTypeConfigured, String cachedUserType,
+                                                                boolean isCachedTokenUsed) throws Exception {
+
+        // A grant handler can decide the user type per token request. Its tokens are cached against the key of the
+        // user type if the user type is configured, and against the key without the user type otherwise.
+        String customUserType = "CUSTOM_USER_TYPE";
+        Set<String> tokenUserTypes = new HashSet<>(Arrays.asList(OAuthConstants.UserType.APPLICATION,
+                OAuthConstants.UserType.APPLICATION_USER));
+        if (isUserTypeConfigured) {
+            tokenUserTypes.add(customUserType);
+        }
+        AbstractAuthorizationGrantHandler customUserTypeHandler = new MockAuthzGrantHandler() {
+
+            @Override
+            protected String getTokenType(OAuthTokenReqMessageContext tokReqMsgCtx) {
+
+                return customUserType;
+            }
+        };
+        customUserTypeHandler.init();
+
+        OAuth2AccessTokenReqDTO oAuth2AccessTokenReqDTO = new OAuth2AccessTokenReqDTO();
+        oAuth2AccessTokenReqDTO.setClientId(clientId);
+        oAuth2AccessTokenReqDTO.setGrantType(PASSWORD_GRANT);
+
+        AccessTokenDO existingAccessTokenDO = new AccessTokenDO();
+        existingAccessTokenDO.setAuthzUser(authenticatedUser);
+        existingAccessTokenDO.setScope(new String[]{"scope1", "scope2"});
+        existingAccessTokenDO.setAccessToken("existingAccessToken");
+        existingAccessTokenDO.setTokenState(TOKEN_STATE_ACTIVE);
+        existingAccessTokenDO.setConsumerKey(clientId);
+        existingAccessTokenDO.setTokenType(customUserType);
+
+        OAuthTokenReqMessageContext tokReqMsgCtx = new OAuthTokenReqMessageContext(oAuth2AccessTokenReqDTO);
+        tokReqMsgCtx.setAuthorizedUser(authenticatedUser);
+        tokReqMsgCtx.setScope(new String[]{"scope1", "scope2"});
+
+        try (MockedStatic<IdentityUtil> identityUtil = mockStatic(IdentityUtil.class);
+             MockedStatic<OAuth2Util> oauth2Util = mockStatic(OAuth2Util.class, invocation ->
+                     // The cache key builders use this private method, which has to be real for the keys to be built.
+                     "buildUserTypeAwareCacheKeyString".equals(invocation.getMethod().getName()) ?
+                             invocation.callRealMethod() : Mockito.RETURNS_DEFAULTS.answer(invocation));
+             MockedStatic<OAuthTokenPersistenceFactory> factoryMock = mockStatic(OAuthTokenPersistenceFactory.class)) {
+
+            identityUtil.when(() -> IdentityUtil.getProperty(anyString())).thenReturn(Boolean.TRUE.toString());
+            identityUtil.when(() -> IdentityUtil.isTokenLoggable(anyString())).thenCallRealMethod();
+
+            OauthTokenIssuer oauthTokenIssuer = mock(OauthTokenIssuerImpl.class);
+            when(oauthTokenIssuer.getAccessTokenType()).thenReturn(OAuth2Constants.TokenTypes.OPAQUE);
+            oauth2Util.when(() -> OAuth2Util.getOAuthTokenIssuerForOAuthApp(eq(clientId))).thenReturn(oauthTokenIssuer);
+            oauth2Util.when(() -> OAuth2Util.getAppInformationByClientId(eq(clientId))).thenReturn(oAuthAppDO);
+            oauth2Util.when(() -> OAuth2Util.getAppInformationByClientId(eq(clientId), any())).thenReturn(oAuthAppDO);
+            oauth2Util.when(() -> OAuth2Util.buildScopeString(any())).thenCallRealMethod();
+            oauth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                    any(), any())).thenCallRealMethod();
+            oauth2Util.when(() -> OAuth2Util.buildCacheKeyStringForTokenWithUserIdOrgId(any(), any(), any(), any(),
+                    any(), any(), any())).thenCallRealMethod();
+            oauth2Util.when(OAuth2Util::getTokenUserTypes).thenReturn(tokenUserTypes);
+            oauth2Util.when(OAuth2Util::isTokenPersistenceEnabled).thenReturn(true);
+            oauth2Util.when(() -> OAuth2Util.getTokenExpireTimeMillis(eq(existingAccessTokenDO), eq(false)))
+                    .thenReturn(3600L);
+            oauth2Util.when(() -> OAuth2Util.getAccessTokenExpireMillis(eq(existingAccessTokenDO), eq(false)))
+                    .thenReturn(3600L);
+
+            OAuthCache mockOAuthCache = mock(OAuthCache.class);
+            customUserTypeHandler.oauthCache = mockOAuthCache;
+            AccessTokenDO cachedAccessTokenDO = new AccessTokenDO();
+            cachedAccessTokenDO.setAuthzUser(authenticatedUser);
+            cachedAccessTokenDO.setScope(new String[]{"scope1", "scope2"});
+            cachedAccessTokenDO.setAccessToken("cachedAccessToken");
+            cachedAccessTokenDO.setTokenState(TOKEN_STATE_ACTIVE);
+            cachedAccessTokenDO.setConsumerKey(clientId);
+            cachedAccessTokenDO.setTokenType(cachedUserType);
+            oauth2Util.when(() -> OAuth2Util.getTokenExpireTimeMillis(eq(cachedAccessTokenDO), eq(false)))
+                    .thenReturn(3600L);
+            oauth2Util.when(() -> OAuth2Util.getAccessTokenExpireMillis(eq(cachedAccessTokenDO), eq(false)))
+                    .thenReturn(3600L);
+            if (cachedUserType != null) {
+                when(mockOAuthCache.getValueFromCache(any(OAuthCacheKey.class), any()))
+                        .thenReturn(cachedAccessTokenDO);
+            }
+
+            OAuthTokenPersistenceFactory mockFactory = mock(OAuthTokenPersistenceFactory.class);
+            AccessTokenDAO mockAccessTokenDAO = mock(AccessTokenDAO.class);
+            factoryMock.when(OAuthTokenPersistenceFactory::getInstance).thenReturn(mockFactory);
+            when(mockFactory.getAccessTokenDAOImpl(anyString())).thenReturn(mockAccessTokenDAO);
+            when(mockAccessTokenDAO.getLatestAccessToken(eq(clientId), eq(authenticatedUser), eq(null),
+                    eq("scope1 scope2"), eq("NONE"), eq(false), eq(customUserType))).thenReturn(existingAccessTokenDO);
+
+            OAuth2AccessTokenRespDTO tokenRespDTO = customUserTypeHandler.issue(tokReqMsgCtx);
+            if (isCachedTokenUsed) {
+                assertEquals(tokenRespDTO.getAccessToken(), cachedAccessTokenDO.getAccessToken());
+                return;
+            }
+            assertEquals(tokenRespDTO.getAccessToken(), existingAccessTokenDO.getAccessToken());
+
+            ArgumentCaptor<OAuthCacheKey> cacheKeyCaptor = ArgumentCaptor.forClass(OAuthCacheKey.class);
+            verify(mockOAuthCache, atLeastOnce()).addToCacheOnRead(cacheKeyCaptor.capture(),
+                    eq(existingAccessTokenDO));
+            assertEquals(cacheKeyCaptor.getAllValues().stream()
+                            .anyMatch(cacheKey -> cacheKey.getCacheKeyString().endsWith(":" + customUserType)),
+                    isUserTypeConfigured,
+                    "The key should have the user type only if the user type is configured.");
         }
     }
 

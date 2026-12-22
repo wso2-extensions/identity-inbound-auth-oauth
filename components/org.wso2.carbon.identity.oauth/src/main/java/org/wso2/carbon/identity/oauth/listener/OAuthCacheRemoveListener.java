@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2015, WSO2 Inc. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2015-2026, WSO2 LLC. (http://www.wso2.com).
  *
- * WSO2 Inc. licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -92,5 +92,9 @@ public class OAuthCacheRemoveListener extends AbstractCacheListener<OAuthCacheKe
         oauthcacheKey = new OAuthCacheKey(cacheKeyString);
 
         oauthCache.clearCacheEntry(oauthcacheKey);
+        // Tokens of different user types are cached against separate keys.
+        oauthCache.clearCacheEntry(new OAuthCacheKey(OAuth2Util.buildCacheKeyStringForTokenWithUserIdAndUserType(
+                accessTokenDO.getConsumerKey(), OAuth2Util.buildScopeString(accessTokenDO.getScope()), userId,
+                accessTokenDO.getAuthzUser().getFederatedIdPName(), accessTokenDO.getTokenType())));
     }
 }

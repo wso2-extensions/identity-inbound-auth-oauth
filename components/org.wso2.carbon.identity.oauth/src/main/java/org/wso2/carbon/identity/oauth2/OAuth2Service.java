@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013-2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2013-2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
  *
  * WSO2 Inc. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -665,10 +665,12 @@ public class OAuth2Service extends AbstractAdmin {
                     if (StringUtils.isNotBlank(refreshTokenDO.getTokenBindingReference())) {
                         tokenBindingReference = refreshTokenDO.getTokenBindingReference();
                     }
-                    OAuthUtil.clearOAuthCache(revokeRequestDTO.getConsumerKey(), refreshTokenDO.getAuthorizedUser(),
-                            OAuth2Util.buildScopeString(refreshTokenDO.getScope()), tokenBindingReference);
-                    OAuthUtil.clearOAuthCache(revokeRequestDTO.getConsumerKey(), refreshTokenDO.getAuthorizedUser(),
-                            OAuth2Util.buildScopeString(refreshTokenDO.getScope()));
+                    OAuthUtil.clearOAuthCacheWithUserType(revokeRequestDTO.getConsumerKey(),
+                            refreshTokenDO.getAuthorizedUser(), OAuth2Util.buildScopeString(refreshTokenDO.getScope()),
+                            tokenBindingReference, refreshTokenDO.getUserType());
+                    OAuthUtil.clearOAuthCacheWithUserType(revokeRequestDTO.getConsumerKey(),
+                            refreshTokenDO.getAuthorizedUser(), OAuth2Util.buildScopeString(refreshTokenDO.getScope()),
+                            refreshTokenDO.getUserType());
                     OAuthUtil.clearOAuthCache(revokeRequestDTO.getConsumerKey(), refreshTokenDO.getAuthorizedUser());
                     if (refreshTokenDO.getAccessToken() != null) {
                         OAuthUtil.clearOAuthCache(refreshTokenDO.getAccessToken());
@@ -739,15 +741,19 @@ public class OAuth2Service extends AbstractAdmin {
                                 throw e;
                             }
                         }
-                        OAuthUtil.clearOAuthCache(revokeRequestDTO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                                OAuth2Util.buildScopeString(accessTokenDO.getScope()), tokenBindingReference);
-                        OAuthUtil.clearOAuthCache(revokeRequestDTO.getConsumerKey(), accessTokenDO.getAuthzUser(),
-                                OAuth2Util.buildScopeString(accessTokenDO.getScope()));
+                        OAuthUtil.clearOAuthCacheWithUserType(revokeRequestDTO.getConsumerKey(),
+                                accessTokenDO.getAuthzUser(), OAuth2Util.buildScopeString(accessTokenDO.getScope()),
+                                tokenBindingReference, accessTokenDO.getTokenType());
+                        OAuthUtil.clearOAuthCacheWithUserType(revokeRequestDTO.getConsumerKey(),
+                                accessTokenDO.getAuthzUser(), OAuth2Util.buildScopeString(accessTokenDO.getScope()),
+                                accessTokenDO.getTokenType());
                         OAuthUtil.clearOAuthCache(revokeRequestDTO.getConsumerKey(), accessTokenDO.getAuthzUser());
                         OAuthUtil.clearOAuthCache(accessTokenDO);
                         String scope = OAuth2Util.buildScopeString(accessTokenDO.getScope());
+                        // Same lock as token issuance in AbstractAuthorizationGrantHandler. The user type is blank
+                        // only for tokens persisted without a user type, which issuance never reuses.
                         synchronized ((revokeRequestDTO.getConsumerKey() + ":" + userId + ":" + scope + ":"
-                                + tokenBindingReference).intern()) {
+                                + tokenBindingReference + ":" + accessTokenDO.getTokenType()).intern()) {
                             getRevocationProcessor(revokeRequestDTO.getConsumerKey(), tenantDomain)
                                     .revokeAccessToken(revokeRequestDTO, accessTokenDO);
                         }
