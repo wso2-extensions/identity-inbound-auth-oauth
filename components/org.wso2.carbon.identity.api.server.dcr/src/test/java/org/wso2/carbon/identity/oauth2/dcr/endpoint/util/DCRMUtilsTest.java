@@ -29,6 +29,7 @@ import org.testng.annotations.Listeners;
 import org.testng.annotations.Test;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
+import org.wso2.carbon.identity.oauth.dcr.bean.ApplicationUpdateRequest;
 import org.wso2.carbon.identity.oauth.dcr.exception.DCRMException;
 import org.wso2.carbon.identity.oauth.dcr.service.DCRMService;
 import org.wso2.carbon.identity.oauth2.dcr.endpoint.dto.RegistrationRequestDTO;
@@ -106,6 +107,35 @@ public class DCRMUtilsTest {
                 (updateRequestDTO).getGrantTypes(), grantTypes);
         Assert.assertEquals(DCRMUtils.getApplicationUpdateRequest
                 (updateRequestDTO).getRedirectUris(), redirectUris);
+    }
+
+    @DataProvider(name = "requestObjectAndParFlags")
+    public Object[][] requestObjectAndParFlags() {
+
+        return new Object[][]{
+                // requirePushedAuthorizationRequests, requireSignedRequestObject
+                {false, false},
+                {false, true},
+                {true, false},
+                {true, true}
+        };
+    }
+
+    @Test(dataProvider = "requestObjectAndParFlags")
+    public void testGetApplicationUpdateRequestMapsParAndSignedRequestObjectFlags(
+            boolean requirePushedAuthorizationRequests, boolean requireSignedRequestObject) {
+
+        UpdateRequestDTO updateRequestDTO = new UpdateRequestDTO();
+        updateRequestDTO.setRequirePushAuthorizationRequest(requirePushedAuthorizationRequests);
+        updateRequestDTO.setRequireSignedRequestObject(requireSignedRequestObject);
+
+        ApplicationUpdateRequest applicationUpdateRequest =
+                DCRMUtils.getApplicationUpdateRequest(updateRequestDTO);
+
+        Assert.assertEquals(applicationUpdateRequest.isRequirePushedAuthorizationRequests(),
+                requirePushedAuthorizationRequests);
+        Assert.assertEquals(applicationUpdateRequest.isRequireSignedRequestObject(),
+                requireSignedRequestObject);
     }
 
     @DataProvider(name = "BuildDCRMException")
