@@ -30,6 +30,7 @@ import org.testng.annotations.Test;
 import org.wso2.carbon.base.MultitenantConstants;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.identity.action.execution.api.exception.ActionExecutionException;
+import org.wso2.carbon.identity.action.execution.api.model.ActionExecutionStatus;
 import org.wso2.carbon.identity.action.execution.api.model.ActionType;
 import org.wso2.carbon.identity.action.execution.api.model.SuccessStatus;
 import org.wso2.carbon.identity.action.execution.api.service.ActionExecutorService;
@@ -86,11 +87,14 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -99,6 +103,8 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
 import static org.wso2.carbon.identity.application.mgt.ApplicationConstants.DEFAULT_BACKCHANNEL_LOGOUT_URL;
@@ -653,6 +659,94 @@ public class AbstractAuthorizationGrantHandlerTest {
             verify(mockActionExecutionService, never()).execute(any(ActionType.class), any(), any());
         } finally {
             PrivilegedCarbonContext.endTenantFlow();
+            OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(existingOrganizationManager);
+        }
+    }
+
+    @DataProvider(name = "TokenExchangeSettingExecutionDataProvider")
+    public Object[][] tokenExchangeSettingExecutionDataProvider() {
+
+        // Grant type, setting value in the issuer organization, whether the action is executed.
+        return new Object[][]{
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, "true", true},
+                {OAuthConstants.GrantTypes.TOKEN_EXCHANGE, "false", false},
+                {PASSWORD_GRANT, "false", true}
+        };
+    }
+
+    @Test(dataProvider = "TokenExchangeSettingExecutionDataProvider")
+    public void testExecutePreIssueAccessTokenActionsForTokenExchangeSetting(String grantType, String settingValue,
+                                                                             boolean expectExecution)
+            throws Exception {
+
+        String issuerTenantDomain = "issuer.tenant";
+        ActionExecutorService actionExecutorService = mock(ActionExecutorService.class);
+        when(actionExecutorService.isExecutionEnabled(ActionType.PRE_ISSUE_ACCESS_TOKEN)).thenReturn(true);
+        ActionExecutionStatus<?> successStatus = mock(ActionExecutionStatus.class);
+        doReturn(successStatus).when(actionExecutorService).execute(any(ActionType.class), any(), any());
+
+        CompatibilitySettingGroup group = new CompatibilitySettingGroup();
+        group.setSettingGroup("preIssueAccessTokenAction");
+        group.addSetting("enableForTokenExchangeGrant", settingValue);
+        CompatibilitySetting setting = new CompatibilitySetting();
+        setting.addCompatibilitySetting(group);
+        CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
+        when(compatibilitySettingsService.getCompatibilitySettingsByGroupAndSetting(issuerTenantDomain,
+                "preIssueAccessTokenAction", "enableForTokenExchangeGrant")).thenReturn(setting);
+
+        OrganizationManager organizationManager = mock(OrganizationManager.class);
+        when(organizationManager.resolveTenantDomain("issuer-org-id")).thenReturn(issuerTenantDomain);
+        OAuthAppDO subOrgApp = new OAuthAppDO();
+        subOrgApp.setTokenType("JWT");
+        subOrgApp.setIssuerOrg("issuer-org-id");
+
+        OAuth2AccessTokenReqDTO tokenReqDTO = new OAuth2AccessTokenReqDTO();
+        tokenReqDTO.setClientId(clientId);
+        tokenReqDTO.setGrantType(grantType);
+        Method method = AbstractAuthorizationGrantHandler.class.getDeclaredMethod(
+                "executePreIssueAccessTokenActions", OAuthTokenReqMessageContext.class);
+        method.setAccessible(true);
+
+        OAuthComponentServiceHolder serviceHolder = OAuthComponentServiceHolder.getInstance();
+        ActionExecutorService existingActionExecutorService = serviceHolder.getActionExecutorService();
+        CompatibilitySettingsService existingSettingsService = serviceHolder.getCompatibilitySettingsService();
+        OrganizationManager existingOrganizationManager =
+                OAuth2ServiceComponentHolder.getInstance().getOrganizationManager();
+        serviceHolder.setActionExecutorService(actionExecutorService);
+        serviceHolder.setCompatibilitySettingsService(compatibilitySettingsService);
+        OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(organizationManager);
+        // Enable debug logs to cover the log written when the action is skipped.
+        Logger logger = Logger.getLogger(AbstractAuthorizationGrantHandler.class.getName());
+        Level existingLevel = logger.getLevel();
+        logger.setLevel(Level.FINE);
+
+        PrivilegedCarbonContext.startTenantFlow();
+        try (MockedStatic<OAuth2Util> oAuth2Util = mockStatic(OAuth2Util.class)) {
+            PrivilegedCarbonContext.getThreadLocalCarbonContext()
+                    .setTenantDomain(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setApplicationResidentOrganizationId("sub-org-id");
+            oAuth2Util.when(() -> OAuth2Util.getAppInformationFromOrgHierarchy(anyString(), anyString()))
+                    .thenReturn(subOrgApp);
+
+            Object executionStatus = method.invoke(handler, new OAuthTokenReqMessageContext(tokenReqDTO));
+
+            if (expectExecution) {
+                assertSame(executionStatus, successStatus);
+                verify(actionExecutorService).execute(eq(ActionType.PRE_ISSUE_ACCESS_TOKEN), any(),
+                        eq(issuerTenantDomain));
+            } else {
+                assertNull(executionStatus);
+                verify(actionExecutorService, never()).execute(any(ActionType.class), any(), any());
+            }
+            if (!OAuthConstants.GrantTypes.TOKEN_EXCHANGE.equals(grantType)) {
+                verify(compatibilitySettingsService, never()).getCompatibilitySettingsByGroupAndSetting(anyString(),
+                        anyString(), anyString());
+            }
+        } finally {
+            PrivilegedCarbonContext.endTenantFlow();
+            logger.setLevel(existingLevel);
+            serviceHolder.setActionExecutorService(existingActionExecutorService);
+            serviceHolder.setCompatibilitySettingsService(existingSettingsService);
             OAuth2ServiceComponentHolder.getInstance().setOrganizationManager(existingOrganizationManager);
         }
     }
