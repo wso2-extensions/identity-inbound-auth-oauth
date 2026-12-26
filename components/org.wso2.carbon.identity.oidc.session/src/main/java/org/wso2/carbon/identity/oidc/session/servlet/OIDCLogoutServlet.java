@@ -46,10 +46,8 @@ import org.wso2.carbon.identity.application.authentication.framework.util.auth.s
 import org.wso2.carbon.identity.application.common.IdentityApplicationManagementException;
 import org.wso2.carbon.identity.application.common.model.ServiceProvider;
 import org.wso2.carbon.identity.application.common.util.IdentityApplicationConstants;
-import org.wso2.carbon.identity.core.IdentityKeyStoreResolver;
 import org.wso2.carbon.identity.core.ServiceURLBuilder;
 import org.wso2.carbon.identity.core.URLBuilderException;
-import org.wso2.carbon.identity.core.util.IdentityKeyStoreResolverConstants;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.oauth.common.OAuth2ErrorCodes;
@@ -82,8 +80,6 @@ import org.wso2.carbon.utils.multitenancy.MultitenantUtils;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.UnsupportedEncodingException;
-import java.security.cert.Certificate;
-import java.security.interfaces.RSAPublicKey;
 import java.text.ParseException;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -461,20 +457,9 @@ public class OIDCLogoutServlet extends HttpServlet {
             return false;
         }
         try {
-            RSAPublicKey publicKey = (RSAPublicKey) IdentityKeyStoreResolver.getInstance()
-                    .getCertificate(tenantDomain, IdentityKeyStoreResolverConstants.InboundProtocol.OAUTH)
-                    .getPublicKey();
             SignedJWT signedJWT = SignedJWT.parse(idToken);
-            if (OAuth2Util.isResolveSigningKeyByKIDEnabled()) {
-                // Verify with the key matching the 'kid', if the ID token was signed with a previous key of the
-                // tenant.
-                Certificate signingCertificate = OAuth2Util.resolveSigningCertificateByKID(signedJWT.getHeader(),
-                        tenantDomain, null);
-                if (signingCertificate != null) {
-                    publicKey = (RSAPublicKey) signingCertificate.getPublicKey();
-                }
-            }
-            JWSVerifier verifier = new RSASSAVerifier(publicKey);
+            JWSVerifier verifier = new RSASSAVerifier(
+                    OAuth2Util.resolveSigningPublicKey(signedJWT.getHeader(), tenantDomain));
             if (log.isDebugEnabled()) {
                 log.debug("Validating the id token signature with the tenant domain: " + tenantDomain);
             }

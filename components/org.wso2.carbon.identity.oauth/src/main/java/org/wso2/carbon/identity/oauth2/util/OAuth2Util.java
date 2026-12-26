@@ -3202,19 +3202,8 @@ public class OAuth2Util {
             if (StringUtils.isEmpty(tenantDomain)) {
                 return false;
             }
-            RSAPublicKey publicKey = (RSAPublicKey) IdentityKeyStoreResolver.getInstance().getCertificate(tenantDomain,
-                    IdentityKeyStoreResolverConstants.InboundProtocol.OAUTH).getPublicKey();
             SignedJWT signedJWT = SignedJWT.parse(idToken);
-            if (isResolveSigningKeyByKIDEnabled()) {
-                // Verify with the key matching the 'kid', if the ID token was signed with a previous key of the
-                // tenant.
-                Certificate signingCertificate =
-                        resolveSigningCertificateByKID(signedJWT.getHeader(), tenantDomain, null);
-                if (signingCertificate != null) {
-                    publicKey = (RSAPublicKey) signingCertificate.getPublicKey();
-                }
-            }
-            JWSVerifier verifier = new RSASSAVerifier(publicKey);
+            JWSVerifier verifier = new RSASSAVerifier(resolveSigningPublicKey(signedJWT.getHeader(), tenantDomain));
 
             return signedJWT.verify(verifier);
         } catch (JOSEException | ParseException e) {
@@ -4038,8 +4027,28 @@ public class OAuth2Util {
     }
 
     /**
+     * Resolve the RSA public key to verify a JWT signed by the given tenant. This is the current key of the tenant,
+     * unless {@link #isResolveSigningKeyByKIDEnabled()} is true and the 'kid' in the JWT header matches a previous key.
+     *
+     * @param header       JWT header.
+     * @param tenantDomain Signing tenant domain.
+     * @return RSA public key to verify the signature with.
+     * @throws IdentityOAuth2Exception If the current certificate of the tenant cannot be obtained.
+     */
+    public static RSAPublicKey resolveSigningPublicKey(JWSHeader header, String tenantDomain)
+            throws IdentityOAuth2Exception {
+
+        Certificate certificate = getCertificate(tenantDomain);
+        if (isResolveSigningKeyByKIDEnabled()) {
+            certificate = resolveSigningCertificateByKID(header, tenantDomain, certificate);
+        }
+        return (RSAPublicKey) certificate.getPublicKey();
+    }
+
+    /**
      * Resolve the certificate to verify a JWT signed by this server, using the 'kid' in the JWT header, so that JWTs
-     * signed with a previous key of the signing tenant's keystore stay valid after a key rotation. The key entries
+     * signed with a previous key of the signing tenant's keystore stay valid after a key rotation. The current
+     * certificate of the tenant is checked first, and the keystore is read only if it does not match. The key entries
      * are read from the same keystore that the JWKS endpoint publishes (the primary, tenant or OAuth custom keystore).
      * Callers should use this only when {@link #isResolveSigningKeyByKIDEnabled()} is true.
      *
@@ -4056,7 +4065,11 @@ public class OAuth2Util {
             return defaultCertificate;
         }
         try {
-            Certificate certificate = getKeyEntryCertificateByKID(tenantDomain, kid, header.getAlgorithm());
+            Certificate certificate = getCertificate(tenantDomain);
+            if (isRSACertificateOfKID(certificate, kid, header.getAlgorithm(), tenantDomain)) {
+                return certificate;
+            }
+            certificate = getKeyEntryCertificateByKID(tenantDomain, kid, header.getAlgorithm());
             if (certificate != null) {
                 return certificate;
             }
@@ -4094,20 +4107,8 @@ public class OAuth2Util {
                     continue;
                 }
                 Certificate certificate = keyStore.getCertificate(alias);
-                // Only RSA keys can verify the signature of a JWT signed with an RSA algorithm.
-                if (certificate == null || !(certificate.getPublicKey() instanceof RSAPublicKey)) {
-                    continue;
-                }
-                try {
-                    if (kid.equals(getKID(certificate, algorithm, tenantDomain))) {
-                        return certificate;
-                    }
-                } catch (IdentityOAuth2Exception e) {
-                    // Skip the entry so that the other key entries can still be resolved.
-                    if (log.isDebugEnabled()) {
-                        log.debug("Skipping the key entry: " + alias + " of the keystore of tenant: " +
-                                tenantDomain + " while resolving the signing certificate by kid.", e);
-                    }
+                if (isRSACertificateOfKID(certificate, kid, algorithm, tenantDomain)) {
+                    return certificate;
                 }
             }
         } catch (IdentityKeyStoreResolverException | KeyStoreException e) {
@@ -4115,6 +4116,25 @@ public class OAuth2Util {
                     "tenant: " + tenantDomain, e);
         }
         return null;
+    }
+
+    private static boolean isRSACertificateOfKID(Certificate certificate, String kid, JWSAlgorithm algorithm,
+                                                 String tenantDomain) {
+
+        // Only RSA keys can verify the signature of a JWT signed with an RSA algorithm.
+        if (certificate == null || !(certificate.getPublicKey() instanceof RSAPublicKey)) {
+            return false;
+        }
+        try {
+            return kid.equals(getKID(certificate, algorithm, tenantDomain));
+        } catch (IdentityOAuth2Exception e) {
+            // Treat as a mismatch so that the other key entries can still be resolved.
+            if (log.isDebugEnabled()) {
+                log.debug("Unable to compute the kid of a certificate of tenant: " + tenantDomain +
+                        " while resolving the signing certificate by kid.", e);
+            }
+            return false;
+        }
     }
 
     /**
@@ -7050,6 +7070,32 @@ public class OAuth2Util {
                             identityProvider.getIdentityProviderName() + " for tenant domain " + tenantDomain, e);
         }
         return x509Certificate;
+    }
+
+    /**
+     * Retrieves the X509 certificate of the Identity Provider to verify the signature of a JWT with the given header.
+     *
+     * <p>For a resident IDP, a previous key of the tenant matching the 'kid' in the header is used if
+     * {@link #isResolveSigningKeyByKIDEnabled()} is true. Otherwise, this is the same as
+     * {@link #resolveSignerCertificate(IdentityProvider, String)}.
+     *
+     * @param header           JWT header.
+     * @param identityProvider Identity Provider.
+     * @param tenantDomain     Tenant domain of the IdP to get the certificate.
+     * @return X509Certificate.
+     * @throws IdentityOAuth2Exception If the certificate cannot be resolved.
+     */
+    public static X509Certificate resolveSignerCertificate(JWSHeader header, IdentityProvider identityProvider,
+                                                           String tenantDomain) throws IdentityOAuth2Exception {
+
+        X509Certificate certificate = resolveSignerCertificate(identityProvider, tenantDomain);
+        if (!isResolveSigningKeyByKIDEnabled() || !StringUtils.equals(
+                IdentityApplicationConstants.RESIDENT_IDP_RESERVED_NAME, identityProvider.getIdentityProviderName())) {
+            return certificate;
+        }
+        String signingTenantDomain =
+                StringUtils.defaultIfEmpty(tenantDomain, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+        return (X509Certificate) resolveSigningCertificateByKID(header, signingTenantDomain, certificate);
     }
 
     /**

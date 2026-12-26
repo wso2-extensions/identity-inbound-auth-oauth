@@ -148,6 +148,26 @@ public class OAuth2UtilKIDResolutionTest {
     }
 
     @Test
+    public void testCurrentKeyDoesNotLoadKeyStore() throws Exception {
+
+        assertSame(resolve(header(JWSAlgorithm.RS256, kidOf(currentCertificate))), currentCertificate);
+        verify(identityKeyStoreResolver, never()).getKeyStore(anyString(), any());
+    }
+
+    @Test
+    public void testCurrentKeyIsPreferredWhenKIDIsNotUnique() throws Exception {
+
+        // A custom provider can return the same kid for all the keys of a tenant.
+        OAuth2ServiceComponentHolder.setKeyIDProvider((certificate, algorithm, tenantDomain) -> "fixed-kid");
+        try {
+            assertSame(OAuth2Util.resolveSigningCertificateByKID(header(JWSAlgorithm.RS256, "fixed-kid"),
+                    SUPER_TENANT, null), currentCertificate);
+        } finally {
+            OAuth2ServiceComponentHolder.setKeyIDProvider(new DefaultKeyIDProviderImpl());
+        }
+    }
+
+    @Test
     public void testResolvePreviousKeyWithPSAlgorithm() throws Exception {
 
         JWSHeader header = header(JWSAlgorithm.PS256,
@@ -249,7 +269,7 @@ public class OAuth2UtilKIDResolutionTest {
     }
 
     @Test
-    public void testKeyEntriesAreNotCached() throws Exception {
+    public void testKeyRemovedFromLoadedKeyStoreIsNotAccepted() throws Exception {
 
         String previousKID = kidOf(previousCertificate);
         assertSame(resolve(header(JWSAlgorithm.RS256, previousKID)), previousCertificate);
