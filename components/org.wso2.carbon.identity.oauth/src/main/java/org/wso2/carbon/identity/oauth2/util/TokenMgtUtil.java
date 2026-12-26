@@ -159,7 +159,8 @@ public class TokenMgtUtil {
             String tenantDomain = getSigningTenantDomain(claimsSet, authenticatedUser);
             IdentityProvider idp = JWTUtils.getResidentIDPForIssuer(claimsSet, tenantDomain);
             // Get certificate from tenant if available in claims.
-            X509Certificate x509Certificate = OAuth2Util.resolverSignerCertificate(idp);
+            X509Certificate x509Certificate = OAuth2Util.resolveSignerCertificate(signedJWT.getHeader(), idp,
+                    PrivilegedCarbonContext.getThreadLocalCarbonContext().getTenantDomain());
             if (x509Certificate == null) {
                 throw new IdentityOAuth2Exception("Unable to locate certificate for Identity Provider: "
                         + idp.getDisplayName());

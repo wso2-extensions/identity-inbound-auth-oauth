@@ -24,6 +24,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.identity.application.common.model.IdentityProvider;
 import org.wso2.carbon.identity.central.log.mgt.utils.LogConstants;
 import org.wso2.carbon.identity.central.log.mgt.utils.LoggerUtils;
@@ -168,7 +169,8 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
     }
 
     /**
-     * The default implementation resolves one certificate to Identity Provider and ignores the JWT header.
+     * The default implementation resolves the certificate of the Identity Provider. The 'kid' in the JWT header is
+     * used only to select a previous key of the tenant, when 'OAuth.ResolveSigningKeyByKID' is enabled.
      * Override this method, to resolve and enforce the certificate in any other way
      * such as x5t attribute of the header.
      *
@@ -179,7 +181,9 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
      */
     protected X509Certificate resolveSignerCertificate(JWSHeader header,
                                                        IdentityProvider idp) throws IdentityOAuth2Exception {
-        return JWTUtils.resolveSignerCertificate(idp);
+
+        return OAuth2Util.resolveSignerCertificate(header, idp,
+                PrivilegedCarbonContext.getThreadLocalCarbonContext().getTenantDomain());
     }
 
     /**
@@ -239,10 +243,15 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
         Optional<X509Certificate> certificate = JWTUtils.getCertificateFromClaims(jwtClaimsSet);
         if (certificate.isPresent()) {
             x509Certificate = certificate.get();
+            if (OAuth2Util.isResolveSigningKeyByKIDEnabled()) {
+                // Tokens signed with a previous key of the signing tenant stay valid after a key rotation.
+                x509Certificate = (X509Certificate) OAuth2Util.resolveSigningCertificateByKID(header, tenantDomain,
+                        x509Certificate);
+            }
         } else {
             try {
                 if (OrganizationManagementUtil.isOrganization(tenantDomain)) {
-                    x509Certificate = resolveSignerCertificateByTenant(idp, tenantDomain);
+                    x509Certificate = OAuth2Util.resolveSignerCertificate(header, idp, tenantDomain);
                 } else {
                     x509Certificate = resolveSignerCertificate(header, idp);
                 }
@@ -266,19 +275,5 @@ public class OAuth2JWTTokenValidator extends DefaultOAuth2TokenValidator {
         validationReqDTO.addProperty(OAuth2Util.ISS, claimsSet.getIssuer());
         validationReqDTO.addProperty(OAuth2Util.AUD, String.join(",", claimsSet.getAudience()));
         validationReqDTO.addProperty(OAuth2Util.JTI, claimsSet.getJWTID());
-    }
-
-    /**
-     * Resolves the signer certificate for the Identity Provider using the specified tenant domain.
-     *
-     * @param idp The Identity Provider
-     * @param tenantDomain The tenant domain to use for certificate resolution
-     * @return The X509 certificate for signature verification
-     * @throws IdentityOAuth2Exception if unable to resolve the certificate
-     */
-    private X509Certificate resolveSignerCertificateByTenant(IdentityProvider idp, String tenantDomain)
-            throws IdentityOAuth2Exception {
-
-        return OAuth2Util.resolveSignerCertificate(idp, tenantDomain);
     }
 }

@@ -18,6 +18,11 @@
 
 package org.wso2.carbon.identity.oidc.session.servlet;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.apache.commons.lang.StringUtils;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -63,8 +68,11 @@ import org.wso2.carbon.identity.organization.management.service.exception.Organi
 
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
+import java.security.cert.Certificate;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -79,6 +87,7 @@ import javax.servlet.http.HttpSession;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -188,6 +197,8 @@ public class OIDCLogoutServletTest extends TestOIDCSessionBase {
         oAuthServerConfiguration.when(OAuthServerConfiguration::getInstance)
                 .thenReturn(mockOAuthServerConfiguration);
         oAuth2Util = mockStatic(OAuth2Util.class);
+        oAuth2Util.when(() -> OAuth2Util.resolveSigningPublicKey(any(), any())).thenCallRealMethod();
+        oAuth2Util.when(() -> OAuth2Util.getCertificate(anyString())).thenCallRealMethod();
     }
 
     @AfterMethod
@@ -895,6 +906,43 @@ public class OIDCLogoutServletTest extends TestOIDCSessionBase {
         } finally {
             clearAccessingOrganization();
         }
+    }
+
+    @DataProvider(name = "keyRotationData")
+    public Object[][] keyRotationData() {
+
+        return new Object[][]{
+                // Signed with the previous key, resolve signing certificate by kid, expected signature validity.
+                {false, false, true},
+                {false, true, true},
+                {true, false, false},
+                {true, true, true}
+        };
+    }
+
+    @Test(dataProvider = "keyRotationData")
+    public void testValidateIdTokenAfterKeyRotation(boolean signedWithPreviousKey, boolean resolveByKID,
+                                                    boolean expectedValidity) throws Exception {
+
+        KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
+        keyPairGenerator.initialize(2048);
+        KeyPair currentKey = keyPairGenerator.generateKeyPair();
+        KeyPair previousKey = keyPairGenerator.generateKeyPair();
+        KeyPair signingKey = signedWithPreviousKey ? previousKey : currentKey;
+        Certificate currentCertificate = mock(Certificate.class);
+        lenient().when(currentCertificate.getPublicKey()).thenReturn(currentKey.getPublic());
+        Certificate signingCertificate = mock(Certificate.class);
+        lenient().when(signingCertificate.getPublicKey()).thenReturn(signingKey.getPublic());
+        SignedJWT idToken = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("kid").build(),
+                new JWTClaimsSet.Builder().audience(CLIENT_ID_VALUE).build());
+        idToken.sign(new RSASSASigner(signingKey.getPrivate()));
+        mockApplication(null);
+        oAuth2Util.when(() -> OAuth2Util.getCertificate(SUB_ORG_TENANT)).thenReturn(currentCertificate);
+        oAuth2Util.when(OAuth2Util::isResolveSigningKeyByKIDEnabled).thenReturn(resolveByKID);
+        oAuth2Util.when(() -> OAuth2Util.resolveSigningCertificateByKID(any(), eq(SUB_ORG_TENANT), any()))
+                .thenReturn(signingCertificate);
+
+        assertEquals(invokePrivateMethod(logoutServlet, "validateIdToken", idToken.serialize()), expectedValidity);
     }
 
     private void mockServiceURLBuilder(String context, MockedStatic<ServiceURLBuilder> serviceURLBuilder)
